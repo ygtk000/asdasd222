@@ -51,6 +51,18 @@ export interface Bridge {
   completeOnboarding(): Promise<void>;
 }
 
+/** Minimal structural subset of Electron's ipcMain, so tests need no Electron. */
+export interface IpcMainLike {
+  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
+  removeHandler(channel: string): void;
+}
+
+/** Minimal structural subset of Electron's webContents. */
+export interface WebContentsLike {
+  send(channel: string, payload: unknown): void;
+  isDestroyed(): boolean;
+}
+
 declare global {
   interface Window {
     api: Bridge;
