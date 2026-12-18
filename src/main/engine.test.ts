@@ -225,11 +225,18 @@ describe("engine + same replay as a normal Summoner's Rift game", () => {
 
     // ReadyCheck was auto-accepted after the 2 s delay only once the clock moved.
     await t.clock.advance(79_000);
-    const complete = (): Call[] => t.h.writes().filter((w) => w.path.endsWith('/complete'));
+    const complete = (): Call[] =>
+      t.h
+        .writes()
+        .filter((w) => w.path.endsWith('/complete') || (w.body as any)?.completed === true);
     expect(complete()).toEqual([]);
     await t.clock.advance(1_000);
     expect(complete()).toEqual([
-      { method: 'POST', path: '/lol-champ-select/v1/session/actions/0/complete', body: undefined },
+      {
+        method: 'PATCH',
+        path: '/lol-champ-select/v1/session/actions/0',
+        body: { championId: 1, completed: true },
+      },
     ]);
     await t.clock.advance(60_000);
     expect(complete()).toHaveLength(1);
@@ -278,9 +285,15 @@ describe("engine + same replay as a normal Summoner's Rift game", () => {
     expect(gets(PHASE)).toBe(1);
     expect(gets(GF_SESSION)).toBe(1);
     expect(gets(CS_SESSION)).toBe(1);
-    expect(t.h.writes().filter((w) => w.method === 'PATCH')).toHaveLength(1);
+    const hovers = (): Call[] =>
+      t.h.writes().filter((w) => w.method === 'PATCH' && (w.body as any)?.completed !== true);
+    expect(hovers()).toHaveLength(1);
     await t.clock.advance(80_000);
-    expect(t.h.writes().filter((w) => w.path.endsWith('/complete'))).toHaveLength(1);
+    expect(
+      t.h
+        .writes()
+        .filter((w) => (w.body as any)?.completed === true || w.path.endsWith('/complete')),
+    ).toHaveLength(1);
   });
 
   it('gives modules no http access during InProgress', async () => {

@@ -44,12 +44,14 @@ interface Opts {
   intents?: number[];
   teamBans?: number[];
   enemyBans?: number[];
+  nowMs?: number;
 }
 
 function session(o: Opts = {}): any {
   const s = fixtureSession();
   s.timer.phase = o.phase ?? 'BAN_PICK';
   s.timer.adjustedTimeLeftInPhase = o.timeLeftMs ?? 90000;
+  if (o.nowMs !== undefined) s.timer.internalNowInEpochMs = o.nowMs;
   const template = s.actions[0][0];
   const action = (id: number, type: string, a: Act) => ({
     ...template,
@@ -99,9 +101,10 @@ function setup(
   // accepted hovers / locks to it, so the module can verify them by re-reading.
   const server: { session: any } = { session: structuredClone(opts.getSession ?? null) };
   const reflect: {
+    strict: boolean;
     hover: boolean;
     lock: boolean | ((method: string, path: string, body: any) => boolean);
-  } = { hover: true, lock: true };
+  } = { strict: true, hover: true, lock: true };
   const apply = (method: string, path: string, body: any) => {
     const m = /\/actions\/(\d+)(\/complete)?$/.exec(path);
     const s = server.session;
@@ -110,6 +113,11 @@ function setup(
     const act = s.actions.flat().find((a: any) => a.id === id);
     if (!act) return;
     const isLock = m[2] !== undefined || body?.completed === true;
+    // The real client only acts on a ban / lock in BAN_PICK while the action is in progress.
+    if (reflect.strict) {
+      if ((isLock || act.type === 'ban') && s.timer.phase !== 'BAN_PICK') return;
+      if (act.type === 'ban' && !act.isInProgress) return;
+    }
     const lockOk =
       typeof reflect.lock === 'function' ? reflect.lock(method, path, body) : reflect.lock;
     if (isLock ? !lockOk : !reflect.hover) return;
@@ -180,8 +188,14 @@ function setup(
     }
     await vi.advanceTimersByTimeAsync(0);
   };
-  const patches = () => calls.filter((c) => c.method === 'PATCH');
+  /** Hover PATCHes only (lock PATCHes carry completed:true). */
+  const patches = () => calls.filter((c) => c.method === 'PATCH' && !(c.body as any)?.completed);
   const completes = () => calls.filter((c) => c.path.endsWith('/complete'));
+  /** Every lock request, whichever method carried it. */
+  const locks = () =>
+    calls.filter(
+      (c) => c.path.endsWith('/complete') || (c.method === 'PATCH' && (c.body as any)?.completed),
+    );
   return {
     calls,
     gets,
@@ -197,6 +211,7 @@ function setup(
     emit,
     patches,
     completes,
+    locks,
     stop,
   };
 }
@@ -222,14 +237,19 @@ describe('champion select module', () => {
       },
     ]);
     await vi.advanceTimersByTimeAsync(79_900);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(200);
-    expect(t.completes()).toEqual([
-      { method: 'POST', path: '/lol-champ-select/v1/session/actions/20/complete', body: undefined },
+    expect(t.locks()).toEqual([
+      {
+        method: 'PATCH',
+        path: '/lol-champ-select/v1/session/actions/20',
+        body: { championId: 39, completed: true },
+      },
     ]);
+    expect(t.completes()).toHaveLength(0);
     expect(t.patches()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('does not re-PATCH when the hover is already the target', async () => {
@@ -238,7 +258,7 @@ describe('champion select module', () => {
     await t.emit(session({ pick: { championId: 39 } }));
     await vi.advanceTimersByTimeAsync(80_000);
     expect(t.patches()).toHaveLength(0);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('does not send the same hover twice across repeated events', async () => {
@@ -256,7 +276,7 @@ describe('champion select module', () => {
     await t.emit(session({ pick: { inProgress: false } }));
     expect(t.patches()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
   });
 
   it('manual change silences the pick entirely', async () => {
@@ -278,9 +298,7 @@ describe('champion select module', () => {
     expect(t.controls.isManual('pick')).toBe(true);
     expect(t.controls.isManual('ban')).toBe(false);
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes().map((c) => c.path)).toEqual([
-      '/lol-champ-select/v1/session/actions/10/complete',
-    ]);
+    expect(t.locks().map((c) => c.path)).toEqual(['/lol-champ-select/v1/session/actions/10']);
   });
 
   it('rebuilds the single lock timer when a later event changes the time', async () => {
@@ -290,11 +308,11 @@ describe('champion select module', () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await t.emit(session({ pick: { championId: 39 }, timeLeftMs: 20_000 }));
     await vi.advanceTimersByTimeAsync(9_900);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(200);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('a lengthened phase moves the lock later', async () => {
@@ -303,45 +321,43 @@ describe('champion select module', () => {
     await t.emit(session({ timeLeftMs: 20_000 }));
     await t.emit(session({ pick: { championId: 39 }, timeLeftMs: 60_000 }));
     await vi.advanceTimersByTimeAsync(11_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(40_000);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
-  it('retries a failing complete at most twice', async () => {
+  it('retries a failing lock request at most twice', async () => {
     const t = setup();
-    t.responses[`POST /lol-champ-select/v1/session/actions/20/complete`] = () => ({
-      status: 500,
-      body: null,
-    });
+    // call 1 is the hover; every lock PATCH after it fails
+    t.responses[`PATCH /lol-champ-select/v1/session/actions/20`] = (n) =>
+      n === 1 ? { status: 204, body: null } : { status: 500, body: null };
     await t.phase('Lobby', 'ChampSelect');
     await t.emit(session());
     await vi.advanceTimersByTimeAsync(90_000);
-    expect(t.completes().filter((c) => c.body === undefined)).toHaveLength(3);
+    expect(t.locks().filter((c) => c.method === 'PATCH')).toHaveLength(3);
     expect(t.log.list().some((e) => e.level === 'error')).toBe(true);
   });
 
-  it('a throwing then succeeding complete stops retrying', async () => {
+  it('a throwing then succeeding lock request stops retrying', async () => {
     const t = setup();
-    t.responses[`POST /lol-champ-select/v1/session/actions/20/complete`] = (n) =>
-      n === 1 ? 'throw' : { status: 204, body: null };
+    t.responses[`PATCH /lol-champ-select/v1/session/actions/20`] = (n) =>
+      n === 2 ? 'throw' : { status: 204, body: null };
     await t.phase('Lobby', 'ChampSelect');
     await t.emit(session());
     await vi.advanceTimersByTimeAsync(90_000);
-    expect(t.completes()).toHaveLength(2);
+    expect(t.locks()).toHaveLength(2);
+    expect(t.completes()).toHaveLength(0);
   });
 
   it('does not retry when the remaining time is too short', async () => {
     const t = setup();
-    t.responses[`POST /lol-champ-select/v1/session/actions/20/complete`] = () => ({
-      status: 500,
-      body: null,
-    });
+    t.responses[`PATCH /lol-champ-select/v1/session/actions/20`] = (n) =>
+      n === 1 ? { status: 204, body: null } : { status: 500, body: null };
     await t.phase('Lobby', 'ChampSelect');
     // 1s left: lock fires at 0.5s (half), a 0.5s retry would land on the deadline.
     await t.emit(session({ timeLeftMs: 1_000 }));
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('does nothing in custom mode', async () => {
@@ -375,10 +391,10 @@ describe('champion select module', () => {
     await t.emit(session());
     t.controls.stopSelection();
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
     await t.emit(session({ pick: { championId: 39 } }));
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
   });
 
   it('stopSelection before any request sends nothing', async () => {
@@ -431,7 +447,7 @@ describe('champion select module', () => {
       expect(bans.map((c) => c.body ?? c.path.split('/').pop())).toEqual([
         { championId: 4 },
         { championId: 3 },
-        'complete',
+        { championId: 3, completed: true },
       ]);
     });
 
@@ -440,10 +456,10 @@ describe('champion select module', () => {
       await t.phase('Lobby', 'ChampSelect');
       await t.emit(session({ ban: {}, pick: { inProgress: false }, timeLeftMs: 30_000 }));
       await vi.advanceTimersByTimeAsync(21_900);
-      expect(t.completes()).toHaveLength(0);
+      expect(t.locks()).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(200);
-      expect(t.completes().map((c) => c.path)).toEqual([
-        '/lol-champ-select/v1/session/actions/10/complete',
+      expect(t.locks().map((c) => [c.method, c.path])).toEqual([
+        ['PATCH', '/lol-champ-select/v1/session/actions/10'],
       ]);
     });
 
@@ -507,7 +523,7 @@ describe('champion select module', () => {
     await t.emit(session());
     await t.phase('ChampSelect', 'Lobby');
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
   });
 
   it('a Delete event cancels the pending lock', async () => {
@@ -516,7 +532,7 @@ describe('champion select module', () => {
     await t.emit(session());
     await t.emit(null, 'Delete');
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
   });
 
   it('syncs once with GET on entering ChampSelect and continues', async () => {
@@ -525,7 +541,7 @@ describe('champion select module', () => {
     expect(t.gets.filter((g) => g === SESSION)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(30_100);
     expect(t.patches()).toHaveLength(0);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('reconnect: a session event mid-select does not resend the same action', async () => {
@@ -536,7 +552,7 @@ describe('champion select module', () => {
     await t.emit(session({ pick: { championId: 39 }, timeLeftMs: 50_000 }));
     expect(t.patches()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('after the lock, a completed action is not locked again', async () => {
@@ -546,7 +562,7 @@ describe('champion select module', () => {
     await vi.advanceTimersByTimeAsync(81_000);
     await t.emit(session({ pick: { championId: 39, completed: true, inProgress: false } }));
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(1);
+    expect(t.locks()).toHaveLength(1);
   });
 
   it('role change re-evaluates the target', async () => {
@@ -612,7 +628,185 @@ describe('champion select module', () => {
     await t.emit(session());
     t.stop();
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(t.completes()).toHaveLength(0);
+    expect(t.locks()).toHaveLength(0);
+  });
+
+  describe('phase gating and real remaining time', () => {
+    const msgs = (t: ReturnType<typeof setup>) => t.log.list().map((e) => e.message);
+    const banReqs = (t: ReturnType<typeof setup>) =>
+      t.calls.filter(
+        (c) => c.path.endsWith('/actions/10') || c.path.endsWith('/actions/10/complete'),
+      );
+
+    it('(a) a ban is neither hovered nor locked in PLANNING, even when inProgress; it is in BAN_PICK', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      const planning = session({
+        phase: 'PLANNING',
+        timeLeftMs: 12_000,
+        ban: {},
+        pick: { inProgress: false },
+      });
+      await t.emit(planning);
+      await t.emit(
+        session({
+          phase: 'PLANNING',
+          timeLeftMs: 11_000,
+          ban: {},
+          pick: { championId: 39, inProgress: false },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(banReqs(t)).toHaveLength(0);
+      expect(t.patches().map((p) => p.path)).toEqual([
+        '/lol-champ-select/v1/session/actions/20', // pick hover is still allowed
+      ]);
+      expect(
+        msgs(t).filter((m) => m.includes('yasak sırası bekleniyor (faz=PLANNING)')),
+      ).toHaveLength(1);
+
+      await t.emit(
+        session({
+          phase: 'BAN_PICK',
+          timeLeftMs: 25_000,
+          ban: {},
+          pick: { championId: 39, inProgress: false },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(banReqs(t).map((c) => c.body)).toEqual([{ championId: 3 }]);
+      expect(
+        msgs(t).filter((m) => m.includes('Yasak için şampiyon 3') && m.includes('doğrulandı')),
+      ).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(15_000); // 25s - 8s lead = 17s after the event
+      expect(banReqs(t)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(banReqs(t).map((c) => c.body)).toEqual([
+        { championId: 3 },
+        { championId: 3, completed: true },
+      ]);
+      expect(msgs(t).filter((m) => m === 'Yasak kilitlendi.')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(banReqs(t)).toHaveLength(2);
+    });
+
+    it('(b) a failed lock in one phase does not block the same action in the next phase', async () => {
+      const t = setup();
+      t.reflect.lock = false;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session({ phase: 'BAN_PICK', timeLeftMs: 12_000, pick: { championId: 39 } }));
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(t.locks().length).toBeGreaterThan(0);
+      expect(msgs(t).some((m) => m.includes('kilitlendi'))).toBe(false);
+      const failed = t.locks().length;
+      t.reflect.lock = true;
+      t.reflect.strict = false;
+      await t.emit(
+        session({ phase: 'FINALIZATION', timeLeftMs: 12_000, pick: { championId: 39 } }),
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(t.locks().length).toBe(failed + 1);
+      expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toEqual(['Seçim kilitlendi.']);
+    });
+
+    it('(b2) a new event after a failed sequence may retry while time remains, but never more than twice', async () => {
+      const t = setup();
+      t.reflect.lock = false;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session({ timeLeftMs: 40_000, pick: { championId: 39 } }));
+      await vi.advanceTimersByTimeAsync(31_000); // lock at 30s, first sequence done by ~33s
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.locks()).toHaveLength(6);
+      await t.emit(session({ timeLeftMs: 60_000, pick: { championId: 39 } }));
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(t.locks()).toHaveLength(6);
+    });
+
+    it('(c) the fake client applies PATCH completed only in BAN_PICK: PATCH is tried first, and confirmed there', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session({ phase: 'BAN_PICK', timeLeftMs: 15_000, pick: { championId: 39 } }));
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(t.locks()[0]).toEqual({
+        method: 'PATCH',
+        path: '/lol-champ-select/v1/session/actions/20',
+        body: { championId: 39, completed: true },
+      });
+      expect(t.server.session.actions.flat().find((a: any) => a.id === 20).completed).toBe(true);
+      expect(msgs(t).filter((m) => m === 'Seçim kilitlendi.')).toHaveLength(1);
+    });
+
+    it('(d) the snapshot age shortens the lock delay; an unrelated nowMs is ignored', async () => {
+      const aged = setup();
+      await aged.phase('Lobby', 'ChampSelect');
+      await aged.emit(session({ pick: { championId: 39 }, nowMs: Date.now() - 5_000 }));
+      await vi.advanceTimersByTimeAsync(74_900);
+      expect(aged.locks()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(aged.locks()).toHaveLength(1);
+      const line = msgs(aged).find((m) => m.includes('kilit anı'))!;
+      expect(line).toContain('kalanMs=90000');
+      expect(line).toContain('gerçekKalanMs=');
+      aged.stop();
+
+      const far = setup();
+      await far.phase('Lobby', 'ChampSelect');
+      await far.emit(session({ pick: { championId: 39 }, nowMs: 5 }));
+      await vi.advanceTimersByTimeAsync(79_900);
+      expect(far.locks()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(far.locks()).toHaveLength(1);
+    });
+
+    it('(e) real pick flow: hover in PLANNING, lock at 10s left in BAN_PICK with PATCH completed', async () => {
+      const t = setup();
+      t.reflect.lock = (m) => m === 'PATCH';
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(
+        session({ phase: 'PLANNING', timeLeftMs: 12_000, ban: {}, pick: { inProgress: false } }),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(
+        msgs(t).filter((m) => m.includes('Seçim için şampiyon 39') && m.includes('doğrulandı')),
+      ).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(11_000);
+      await t.emit(
+        session({
+          phase: 'BAN_PICK',
+          timeLeftMs: 25_000,
+          ban: { championId: 3, completed: true, inProgress: false },
+          pick: { championId: 39, inProgress: false },
+        }),
+      );
+      expect(t.controls.isManual('pick')).toBe(false);
+      await t.emit(
+        session({
+          phase: 'BAN_PICK',
+          timeLeftMs: 25_000,
+          ban: { championId: 3, completed: true, inProgress: false },
+          pick: { championId: 39 },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(14_900);
+      expect(t.locks()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(t.locks().map((c) => [c.method, c.body])).toEqual([
+        ['PATCH', { championId: 39, completed: true }],
+      ]);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(msgs(t).filter((m) => m === 'Seçim kilitlendi.')).toHaveLength(1);
+      expect(t.patches()).toHaveLength(1); // only the PLANNING hover
+    });
+
+    it('every tanı line carries faz=', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session({ ban: {}, pick: { inProgress: false }, timeLeftMs: 30_000 }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      const diag = msgs(t).filter((m) => m.startsWith('tanı:'));
+      expect(diag.length).toBeGreaterThan(5);
+      expect(diag.filter((m) => !m.includes('faz='))).toEqual([]);
+    });
   });
 
   describe('verification and diagnostics', () => {
@@ -657,25 +851,47 @@ describe('champion select module', () => {
       expect(t.patches()).toHaveLength(1);
     });
 
-    it('lock POST that is not reflected falls back to PATCH completed:true', async () => {
+    it('lock order: PATCH completed first, then bodyless POST, then POST with the full action', async () => {
       const t = setup();
-      t.reflect.lock = (m) => m === 'PATCH';
+      t.reflect.lock = false;
       await t.phase('Lobby', 'ChampSelect');
       await t.emit(session());
-      await vi.advanceTimersByTimeAsync(LOCK_AT + 100);
-      expect(t.completes()).toHaveLength(1);
-      expect(msgs(t).some((m) => m.includes('kilitlendi'))).toBe(false);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(t.patches().at(-1)).toEqual({
-        method: 'PATCH',
-        path: '/lol-champ-select/v1/session/actions/20',
-        body: { championId: 39, completed: true },
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 4_000);
+      const first3 = t.locks().slice(0, 3);
+      expect(first3.map((c) => [c.method, c.path.split('/').pop(), c.body === undefined])).toEqual([
+        ['PATCH', '20', false],
+        ['POST', 'complete', true],
+        ['POST', 'complete', false],
+      ]);
+      expect(first3[0]!.body).toEqual({ championId: 39, completed: true });
+      expect(first3[2]!.body).toMatchObject({
+        id: 20,
+        type: 'pick',
+        championId: 39,
+        completed: true,
       });
-      expect(msgs(t).filter((m) => m.includes('kilitleme doğrulanamadı'))).toHaveLength(1);
+    });
+
+    it('a PATCH completed:true that is applied is confirmed once and never repeated', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 2_000);
+      expect(t.locks()).toHaveLength(1);
       expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toEqual(['Seçim kilitlendi.']);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(t.completes()).toHaveLength(1);
-      expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toHaveLength(1);
+      expect(t.locks()).toHaveLength(1);
+    });
+
+    it('falls back to the bodyless POST when the PATCH is not applied', async () => {
+      const t = setup();
+      t.reflect.lock = (m, _p, body) => m === 'POST' && body === undefined;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 4_000);
+      expect(t.locks().map((c) => c.method)).toEqual(['PATCH', 'POST']);
+      expect(msgs(t).filter((m) => m.includes('kilitleme doğrulanamadı'))).toHaveLength(1);
+      expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toEqual(['Seçim kilitlendi.']);
     });
 
     it('third alternative: POST complete with the full action object', async () => {
@@ -694,16 +910,13 @@ describe('champion select module', () => {
       expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toHaveLength(1);
     });
 
-    it('when every alternative fails: one error, no spam, never claims "kilitlendi"', async () => {
+    it('when every alternative fails: two sequences at most, one error, never "kilitlendi"', async () => {
       const t = setup();
       t.reflect.lock = false;
       await t.phase('Lobby', 'ChampSelect');
       await t.emit(session());
       await vi.advanceTimersByTimeAsync(LOCK_AT + 10_000);
-      const lockReqs = t.calls.filter(
-        (c) => c.path.endsWith('/complete') || (c.method === 'PATCH' && (c.body as any)?.completed),
-      );
-      expect(lockReqs).toHaveLength(3);
+      expect(t.locks()).toHaveLength(6); // one full sequence + one re-attempt ~2s later
       expect(t.log.list().filter((e) => e.level === 'error')).toHaveLength(1);
       expect(msgs(t).some((m) => m.includes('kilitlendi'))).toBe(false);
       const before = t.calls.length;

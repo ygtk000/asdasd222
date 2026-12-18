@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Role } from '../../storage/settings';
-import { chooseBan, choosePick, lockDelayMs } from './decide';
+import { chooseBan, choosePick, lockDelayMs, remainingMs } from './decide';
 import type { ChampSelectView } from './session';
 
 const view = (over: Partial<ChampSelectView> = {}): ChampSelectView => ({
@@ -152,5 +152,24 @@ describe('lockDelayMs', () => {
     expect(lockDelayMs({ timeLeftMs: -5, secondsBefore: 10 })).toBeNull();
     expect(lockDelayMs({ timeLeftMs: NaN, secondsBefore: 10 })).toBeNull();
     expect(lockDelayMs({ timeLeftMs: Infinity, secondsBefore: 10 })).toBeNull();
+  });
+});
+
+describe('remainingMs', () => {
+  const v = (timeLeftMs: number, nowMs: number) => view({ timeLeftMs, nowMs });
+  it('subtracts the age of the snapshot', () => {
+    expect(remainingMs(v(17_670, 1_000_000), 1_008_000)).toBe(9_670);
+  });
+  it('is the raw time for a fresh snapshot', () => {
+    expect(remainingMs(v(20_000, 1_000_000), 1_000_000)).toBe(20_000);
+  });
+  it('never goes below zero', () => {
+    expect(remainingMs(v(3_000, 1_000_000), 1_010_000)).toBe(0);
+  });
+  it('ignores a missing or unrelated nowMs', () => {
+    expect(remainingMs(v(20_000, 0), 1_000_000)).toBe(20_000);
+    expect(remainingMs(v(20_000, 5), 1_000_000)).toBe(20_000);
+    expect(remainingMs(v(20_000, 1_200_000), 1_000_000)).toBe(20_000); // snapshot in the future
+    expect(remainingMs(v(20_000, 1_000_000), 1_120_001)).toBe(20_000);
   });
 });

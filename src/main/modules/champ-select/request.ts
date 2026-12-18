@@ -45,12 +45,17 @@ export function logRequest(
   method: string,
   path: string,
   outcome: { status: number; body: unknown } | { error: string },
+  phase?: string,
 ): void {
   const what =
     'error' in outcome
       ? `istisna: ${outcome.error}`
       : describeResponse(outcome.status, outcome.body);
-  ctx.log.add({ module: MODULE, level: 'info', message: `tanı: ${method} ${path} → ${what}` });
+  ctx.log.add({
+    module: MODULE,
+    level: 'info',
+    message: `tanı: ${method} ${path} → ${what} faz=${phase ?? '?'}`,
+  });
 }
 
 /**
@@ -60,7 +65,7 @@ export function logRequest(
 export async function sendWithRetry(
   ctx: EngineContext,
   req: Request,
-  opts: { deadline: number; alive: () => boolean },
+  opts: { deadline: number; alive: () => boolean; phase?: string },
 ): Promise<SendResult> {
   let error = '';
   let status: number | undefined;
@@ -70,7 +75,7 @@ export async function sendWithRetry(
       const http = ctx.http();
       if (!http) throw new Error('İstemci bağlı değil');
       const res = await http.request(req.method, req.path, req.body);
-      logRequest(ctx, req.method, req.path, res);
+      logRequest(ctx, req.method, req.path, res, opts.phase);
       status = res.status;
       snippet = bodySnippet(res.body);
       if (res.status >= 200 && res.status < 300) return { ok: true, status, bodySnippet: snippet };
@@ -79,7 +84,7 @@ export async function sendWithRetry(
       error = e instanceof Error ? e.message : String(e);
       status = undefined;
       snippet = undefined;
-      logRequest(ctx, req.method, req.path, { error });
+      logRequest(ctx, req.method, req.path, { error }, opts.phase);
     }
     if (attempt === MAX_RETRIES || !opts.alive() || ctx.now() + RETRY_MS >= opts.deadline) break;
     await new Promise<void>((resolve) => {
