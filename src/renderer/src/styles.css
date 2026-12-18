@@ -601,3 +601,146 @@ input {
 .tag-warn {
   color: var(--warn);
 }
+
+/* Runes */
+.notice-warn {
+  border-left-width: 4px;
+  border-color: var(--warn);
+  background: rgba(224, 169, 59, 0.12);
+}
+.notice-danger {
+  border-color: var(--danger);
+}
+.notice p,
+.notice ul {
+  margin: 4px 0 0;
+}
+.notice ul {
+  padding-left: 18px;
+}
+.page > .notice,
+.page > .card {
+  margin-bottom: 16px;
+}
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.list-head h2 {
+  margin: 0;
+}
+.template-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.template-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tpl-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 120px;
+}
+.tpl-meta {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.rune-editor {
+  display: grid;
+  gap: 14px;
+}
+.rune-editor h2 {
+  margin: 0;
+}
+.rune-editor h3 {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--accent);
+}
+.rune-head {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.field-label {
+  display: block;
+  margin-bottom: 4px;
+}
+.selected-champ {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+select.text-input {
+  padding-right: 6px;
+}
+.rune-editor .picker-list {
+  max-height: 96px;
+  overflow-y: auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.rune-trees {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.rune-col {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.chip-group {
+  display: grid;
+  gap: 4px;
+}
+.chip-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  min-width: 56px;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.chip:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: rgba(200, 170, 110, 0.2);
+  color: var(--accent);
+}
+.chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

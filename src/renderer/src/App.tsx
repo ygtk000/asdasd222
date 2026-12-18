@@ -10,6 +10,7 @@ import { ActivityLog } from './pages/ActivityLog';
 import { AutoAccept } from './pages/AutoAccept';
 import { ChampSelect } from './pages/ChampSelect';
 import { Dashboard } from './pages/Dashboard';
+import { Runes } from './pages/Runes';
 import { strings } from './strings';
 
 export { resolveBridge };
@@ -27,11 +28,13 @@ function Shell() {
           {page === 'dashboard' && <Dashboard snapshot={snapshot} />}
           {page === 'auto-accept' && <AutoAccept snapshot={snapshot} api={api} />}
           {page === 'champ-select' && <ChampSelect snapshot={snapshot} api={api} />}
+          {page === 'runes' && <Runes snapshot={snapshot} api={api} />}
           {page === 'log' && <ActivityLog log={snapshot.log} />}
           {page !== 'dashboard' &&
             page !== 'log' &&
             page !== 'auto-accept' &&
-            page !== 'champ-select' && (
+            page !== 'champ-select' &&
+            page !== 'runes' && (
               <Page title={strings.nav[page]}>
                 <p className="muted">{strings.placeholder}</p>
               </Page>
