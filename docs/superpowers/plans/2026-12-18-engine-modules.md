@@ -33,7 +33,7 @@
 
 ---
 
-### Görev 1: Çekirdek tipler, olay yayıncısı, faz izleyici
+### Task 1: Çekirdek tipler, olay yayıncısı, faz izleyici
 
 **Dosyalar:**
 - Oluştur: `src/main/core/events.ts`, `src/main/core/phase.ts`, `src/main/core/phase.test.ts`, `src/main/core/activityLog.ts`, `src/main/core/activityLog.test.ts`
@@ -51,7 +51,7 @@
 - [ ] **Adım 4:** testler geçer, `pnpm typecheck && pnpm lint` temiz.
 - [ ] **Adım 5: Commit** `feat(core): olay yayıncısı, faz izleyici, etkinlik günlüğü`.
 
-### Görev 2: Depolama (atomik JSON, şema sürümü, yedek)
+### Task 2: Depolama (atomik JSON, şema sürümü, yedek)
 
 **Dosyalar:** Oluştur `src/main/storage/jsonStore.ts`, `src/main/storage/jsonStore.test.ts`, `src/main/storage/settings.ts`, `src/main/storage/settings.test.ts`
 
@@ -63,7 +63,7 @@
 - [ ] **Adım 2:** başarısızlığı gör. **Adım 3:** uygula. **Adım 4:** testler, typecheck, lint temiz.
 - [ ] **Adım 5: Commit** `feat(storage): atomik JSON deposu ve ayar şeması`.
 
-### Görev 3: Bağlantı yöneticisi
+### Task 3: Bağlantı yöneticisi
 
 **Dosyalar:** Oluştur `src/main/core/connection.ts`, `src/main/core/connection.test.ts`; Değiştir `src/main/core/lcu/http.ts` (istek zaman aşımı), `src/main/core/lcu/socket.ts` (dinleyici hata yalıtımı, `onClose` aboneliği bırakma, açılış sonrası hata bildirimi).
 
@@ -76,7 +76,7 @@
 - [ ] **Adım 2:** başarısızlığı gör. **Adım 3:** uygula (üç dosya). **Adım 4:** tüm testler/typecheck/lint temiz.
 - [ ] **Adım 5: Commit** `feat(core): bağlantı yöneticisi, http zaman aşımı, soket yalıtımı`.
 
-### Görev 4: Oyun modu sınıflandırıcı ve oturum ayrıştırıcı
+### Task 4: Oyun modu sınıflandırıcı ve oturum ayrıştırıcı
 
 **Dosyalar:** Oluştur `src/main/core/gameMode.ts`, `src/main/core/gameMode.test.ts`, `src/main/modules/champ-select/session.ts`, `src/main/modules/champ-select/session.test.ts`
 
@@ -87,7 +87,7 @@
 - [ ] **Adım 1: Testler (fixture ile):** `practice-champ-select.jsonl` içindeki `gameflow/session` `ChampSelect` satırı → `custom`; elle kurulmuş SR (`map.id 11`, `CLASSIC`, `isCustomGame false`) → `summoners-rift`; ARAM benzeri (`map.id 12`) → `other`; `null`/`{}` → `unknown`. Ayrıştırıcı: fixture'daki 12.3 sn satırı `phase:'BAN_PICK'`, `timeLeftMs:90000`, `myPick.actionId:0`, `inProgress:true`, `championId:0`; hover'lı satır `myPick.championId:39`; kilitli satır `completed:true`; bozuk girdi → `null`; takım arkadaşı hover'ı olan elle kurulmuş oturum `teammateIntents`'e yansır.
 - [ ] **Adım 2–4:** kırmızı → uygula → yeşil, typecheck/lint temiz. **Adım 5: Commit** `feat: oyun modu sınıflandırıcı ve şampiyon seçimi oturum ayrıştırıcı`.
 
-### Görev 5: Otomatik kabul modülü
+### Task 5: Otomatik kabul modülü
 
 **Dosyalar:** Oluştur `src/main/modules/auto-accept/index.ts`, `src/main/modules/auto-accept/autoAccept.test.ts`, `src/main/shared/module.ts`
 
@@ -98,7 +98,7 @@
 - [ ] **Adım 1: Testler (sahte saat):** `ReadyCheck` + ayar açık → 2 sn sonra tam bir POST; 1.5 sn'de `cancelCurrent()` → POST yok; faz 1 sn'de `Lobby`'ye dönerse POST yok; ayar kapalıysa POST yok; `custom` modda POST yok; ikinci ReadyCheck yeni kabul (yeni geri sayım); istemci bağlı değilse (`http()` null) POST yok ve günlükte uyarı.
 - [ ] **Adım 2–4:** kırmızı → uygula → yeşil. **Adım 5: Commit** `feat(auto-accept): otomatik kabul modülü`.
 
-### Görev 6: Kontroller (durdurma anahtarları ve elle müdahale)
+### Task 6: Kontroller (durdurma anahtarları ve elle müdahale)
 
 **Dosyalar:** Oluştur `src/main/core/controls.ts`, `src/main/core/controls.test.ts`
 
@@ -107,7 +107,7 @@
 - [ ] **Adım 1: Testler:** durdur → `isStopped`; `ChampSelect→Lobby` seçim durdurmayı sıfırlar, lobi durdurmayı sıfırlamaz; `Lobby→None` lobi durdurmayı sıfırlar; `markManual('pick')` `ban` bayrağını etkilemez; çıkışta manuel bayraklar sıfırlanır.
 - [ ] **Adım 2–4** kırmızı → uygula → yeşil. **Adım 5: Commit** `feat(core): durdurma kontrolleri ve elle müdahale bayrakları`.
 
-### Görev 7: Pick ve ban kararları (saf mantık)
+### Task 7: Pick ve ban kararları (saf mantık)
 
 **Dosyalar:** Oluştur `src/main/modules/champ-select/decide.ts`, `src/main/modules/champ-select/decide.test.ts`
 
@@ -119,7 +119,7 @@
 - [ ] **Adım 1: Testler:** pick: rol listesi ilk sahip olunmayanda ikinciye geçer ve uyarı üretir; ban'lenen/rakip alan atlanır; kör seçimde rol listesi yok sayılıp `general` kullanılır; hepsi uygunsuz → `null`; ban: takım arkadaşı hover'ı olan birinci atlanır, hover kalkınca (yeni `view`) birinci döner (iki çağrı); `lockDelayMs`: 30000/10 → 20000; 6000/10 → 3000; 0 veya negatif → `null`; `NaN` → `null`.
 - [ ] **Adım 2–4** kırmızı → uygula → yeşil. **Adım 5: Commit** `feat(champ-select): pick/ban karar mantığı ve kilit zamanı`.
 
-### Görev 8: Şampiyon seçimi modülü (zamanlayıcı ve istekler)
+### Task 8: Şampiyon seçimi modülü (zamanlayıcı ve istekler)
 
 **Dosyalar:** Oluştur `src/main/modules/champ-select/index.ts`, `src/main/modules/champ-select/champSelectModule.test.ts`
 
@@ -137,7 +137,7 @@ Davranış:
 - [ ] **Adım 1: Testler** (sahte saat + kayıtlı HTTP sahtesi; fixture oturumundan türetilmiş görünümler): 90 sn'lik pick aşamasında liste `[39, 1]` → önce `PATCH {championId:39}`, sonra `timeLeft−10 sn`'de `POST complete`; hover zaten 39 ise tekrar PATCH yok; kullanıcı 22'ye değiştirince hiç PATCH/complete yok (manuel); oturum olayıyla süre kısalınca zamanlayıcı yeniden kurulur ve tek `complete` gider; `complete` ilk denemede 500 → en çok 2 yeniden deneme; `custom` modda hiç istek yok; ayar kapalı / `stopSelection` → hiç istek yok; ban: takım arkadaşı hover'ı olan birinci atlanıp ikinciye hover, hover kalkınca birinciye döner; kilit 8 sn kala; `hasBanPhase:false` oturumunda ban yok ve pick genel listeden; `ChampSelect→Lobby` bekleyen zamanlayıcıyı iptal eder; yeniden bağlanıp aynı eylem ikinci kez gönderilmez.
 - [ ] **Adım 2–4** kırmızı → uygula → yeşil. **Adım 5: Commit** `feat(champ-select): otomatik pick/ban modülü`.
 
-### Görev 9: Rün modülü
+### Task 9: Rün modülü
 
 **Dosyalar:** Oluştur `src/main/modules/runes/templates.ts`, `src/main/modules/runes/templates.test.ts`, `src/main/modules/runes/index.ts`, `src/main/modules/runes/runesModule.test.ts`
 
@@ -149,7 +149,7 @@ Davranış:
 - [ ] **Adım 1: Testler:** `selectTemplate` rol önceliği; `validateTemplate`: geçerli şablon ok, 8 kimlik/aynı stil iki yerde/geçersiz parça reddedilir (fixture `styles`'ından alınan gerçek kimliklerle); modül: sayfa varsa PUT, yoksa ve `canAddCustomPage:true` ise POST; `canAddCustomPage:false` (fixture `inventory`) ve sayfa yok → sıfır yazma isteği ve uyarı; kullanıcının diğer sayfalarına (fixture `pages`) hiçbir PUT/DELETE gitmez; şablon yoksa veya geçersizse sıfır yazma; `custom` modda sıfır istek.
 - [ ] **Adım 2–4** kırmızı → uygula → yeşil. **Adım 5: Commit** `feat(runes): otomatik rün modülü`.
 
-### Görev 10: Motor birleştirme ve uçtan uca test
+### Task 10: Motor birleştirme ve uçtan uca test
 
 **Dosyalar:** Oluştur `src/main/engine.ts`, `src/main/engine.test.ts`, `src/main/core/testing/replay.ts`
 
