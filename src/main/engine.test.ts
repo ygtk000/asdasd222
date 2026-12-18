@@ -53,6 +53,23 @@ interface Call {
   body?: unknown;
 }
 
+/** Like the real client: an accepted hover / lock shows up in the next session read. */
+function applyToSession(session: any, path: string, body: any): void {
+  const m = /\/actions\/(\d+)(\/complete)?$/.exec(path);
+  if (!m || !Array.isArray(session?.actions)) return;
+  const act = session.actions.flat().find((a: any) => a.id === Number(m[1]));
+  if (!act) return;
+  if (body?.championId !== undefined) act.championId = body.championId;
+  const me = session.myTeam?.find((x: any) => x.cellId === session.localPlayerCellId);
+  if (act.type === 'pick' && me && body?.championId !== undefined) {
+    me.championPickIntent = body.championId;
+  }
+  if (m[2] !== undefined || body?.completed === true) {
+    act.completed = true;
+    act.isInProgress = false;
+  }
+}
+
 function fakeHttp(snapshots: Map<string, unknown>) {
   const calls: Call[] = [];
   const http: LcuHttp = {
@@ -66,6 +83,7 @@ function fakeHttp(snapshots: Map<string, unknown>) {
     },
     request(method, path, body) {
       calls.push({ method, path, body });
+      applyToSession(snapshots.get(CS_SESSION), path, body);
       return Promise.resolve({ status: 200, body: {} });
     },
   };

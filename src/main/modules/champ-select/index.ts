@@ -1,6 +1,6 @@
 import type { EngineContext, ModuleManifest, TimerId } from '../../shared/module';
 import { chooseBan, choosePick, lockDelayMs } from './decide';
-import { sendWithRetry } from './request';
+import { logRequest, sendWithRetry } from './request';
 import { parseChampSelect, type ActionView, type ChampSelectView } from './session';
 
 const MODULE = 'champ-select';
@@ -15,6 +15,13 @@ type Kind = 'pick' | 'ban';
 const KINDS: Kind[] = ['pick', 'ban'];
 const LABEL: Record<Kind, string> = { pick: 'Seçim', ban: 'Yasak' };
 
+/** How long we wait before re-reading the session to verify a hover or a lock. */
+const VERIFY_MS = 700;
+/** A hover is tried once, plus one more attempt when the client did not reflect it. */
+const MAX_HOVER_ATTEMPTS = 2;
+
+type HoverOutcome = 'confirmed' | 'unconfirmed' | 'failed';
+
 interface KindState {
   actionId: number | null;
   /** Every championId we have successfully hovered on this action. */
@@ -22,7 +29,20 @@ interface KindState {
   lastSent: number;
   /** "actionId:championId" of a hover we gave up on; not retried from events. */
   gaveUp: string;
-  hovering: boolean;
+  /** Hover attempts that were accepted (2xx) but never showed up in the session. */
+  unconfirmed: number;
+  /** A hover we sent that is waiting to show up in the session. */
+  pending: number | null;
+  /** The running hover+verify sequence, if any. */
+  flight: Promise<HoverOutcome> | null;
+  /** Wakes the current verification wait early (an event confirmed it). */
+  wake: (() => void) | null;
+  /** Last response of our hover PATCH, for the diagnostics. */
+  lastHover: { status?: number; body?: string };
+  /** The client reported this action as completed. */
+  sawCompleted: boolean;
+  lastDecision: string;
+  lockAt: number;
   locked: boolean;
   timer: TimerId | null;
   deadline: number;
@@ -33,11 +53,33 @@ const freshState = (): KindState => ({
   sent: new Set(),
   lastSent: 0,
   gaveUp: '',
-  hovering: false,
+  unconfirmed: 0,
+  pending: null,
+  flight: null,
+  wake: null,
+  lastHover: {},
+  sawCompleted: false,
+  lastDecision: '',
+  lockAt: 0,
   locked: false,
   timer: null,
   deadline: 0,
 });
+
+const describeAction = (kind: Kind, a: ActionView | undefined): string =>
+  a
+    ? `{id=${a.actionId}, tür=${kind}, devam=${a.inProgress}, tamam=${a.completed}, şampiyon=${a.championId}}`
+    : '{yok}';
+
+/** Does the client's session show our hover (and, for picks, the pick intent)? */
+const reflectsHover = (
+  kind: Kind,
+  view: ChampSelectView,
+  actionId: number,
+  championId: number,
+): boolean =>
+  view.actions.find((x) => x.actionId === actionId)?.championId === championId &&
+  (kind === 'ban' || view.myPickIntent === championId);
 
 const actionOf = (kind: Kind, view: ChampSelectView): ActionView | null =>
   kind === 'pick' ? view.myPick : view.hasBanPhase ? view.myBan : null;
@@ -67,6 +109,7 @@ function start(ctx: EngineContext): () => void {
     seq++;
     for (const k of KINDS) {
       clearTimerOf(k);
+      state[k].wake?.(); // drop any verification wait (its timer too)
       state[k] = freshState();
     }
     lists.clear();
@@ -96,6 +139,7 @@ function start(ctx: EngineContext): () => void {
         const http = ctx.http();
         if (!http) return null;
         const res = await http.get(LIST_PATH[kind]);
+        logRequest(ctx, 'GET', LIST_PATH[kind], res);
         if (res.status !== 200 || !Array.isArray(res.body)) throw new Error(`HTTP ${res.status}`);
         return new Set(res.body.filter((x): x is number => typeof x === 'number'));
       } catch (e) {
@@ -135,52 +179,186 @@ function start(ctx: EngineContext): () => void {
   const deadlineOf = (view: ChampSelectView): number =>
     view.isInfinite ? Infinity : ctx.now() + view.timeLeftMs;
 
-  const hover = async (
+  /** Re-reads the session (logged); null when it cannot be read or parsed. */
+  const readSession = async (): Promise<ChampSelectView | null> => {
+    try {
+      const http = ctx.http();
+      if (!http) return null;
+      const res = await http.get(SESSION_PATH);
+      logRequest(ctx, 'GET', SESSION_PATH, res);
+      return res.status === 200 ? parseChampSelect(res.body) : null;
+    } catch (e) {
+      logRequest(ctx, 'GET', SESSION_PATH, { error: e instanceof Error ? e.message : String(e) });
+      return null;
+    }
+  };
+
+  /** Waits `ms`; `st.wake()` ends the wait early. */
+  const wait = (st: KindState, ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const id = ctx.setTimer(() => {
+        st.wake = null;
+        resolve();
+      }, ms);
+      st.wake = () => {
+        ctx.clearTimer(id);
+        st.wake = null;
+        resolve();
+      };
+    });
+
+  const confirmHover = (kind: Kind, st: KindState, championId: number): void => {
+    st.lastSent = championId;
+    st.pending = null;
+    log('info', `${LABEL[kind]} için şampiyon ${championId} istemcide doğrulandı.`);
+  };
+
+  /** One hover PATCH. Success (2xx) is NOT trusted: the hover stays `pending`. */
+  const hoverOnce = async (
     kind: Kind,
+    st: KindState,
     actionId: number,
     championId: number,
     deadline: number,
     warnings: string[],
+    myEpoch: number,
   ): Promise<boolean> => {
-    const st = state[kind];
-    const myEpoch = epoch;
-    st.hovering = true;
-    try {
-      for (const w of warnings) log('warn', w);
-      const res = await sendWithRetry(
-        ctx,
-        {
-          method: 'PATCH',
-          path: `/lol-champ-select/v1/session/actions/${actionId}`,
-          body: { championId },
-        },
-        { deadline, alive: () => myEpoch === epoch },
+    for (const w of warnings) log('warn', w);
+    const res = await sendWithRetry(
+      ctx,
+      {
+        method: 'PATCH',
+        path: `/lol-champ-select/v1/session/actions/${actionId}`,
+        body: { championId },
+      },
+      { deadline, alive: () => myEpoch === epoch },
+    );
+    if (myEpoch !== epoch || state[kind] !== st) return false;
+    st.lastHover = { status: res.status, body: res.bodySnippet };
+    if (res.ok) {
+      st.sent.add(championId);
+      st.pending = championId;
+      log(
+        'info',
+        `${LABEL[kind]} için şampiyon ${championId} seçildi, istemci doğrulaması bekleniyor.`,
       );
-      if (myEpoch !== epoch) return false;
-      if (res.ok) {
-        st.sent.add(championId);
-        st.lastSent = championId;
-        log('info', `${LABEL[kind]} için şampiyon ${championId} seçildi.`);
-        return true;
-      }
-      st.gaveUp = `${actionId}:${championId}`;
-      log('error', `${LABEL[kind]} isteği başarısız: ${res.error ?? ''}`);
-      return false;
-    } finally {
-      st.hovering = false;
+      return true;
     }
+    st.gaveUp = `${actionId}:${championId}`;
+    log('error', `${LABEL[kind]} isteği başarısız: ${res.error ?? ''}`);
+    return false;
+  };
+
+  /** After a 2xx hover: did the client really apply it? */
+  const verifyHover = async (
+    kind: Kind,
+    st: KindState,
+    actionId: number,
+    championId: number,
+    myEpoch: number,
+  ): Promise<boolean> => {
+    const stale = (): boolean => myEpoch !== epoch || state[kind] !== st;
+    await wait(st, VERIFY_MS);
+    if (stale() || !active(kind)) return false;
+    if (st.lastSent === championId) return true; // an event already confirmed it
+    const view = await readSession();
+    if (stale() || !active(kind)) return false;
+    if (st.lastSent === championId) return true;
+    if (view && reflectsHover(kind, view, actionId, championId)) {
+      confirmHover(kind, st, championId);
+      return true;
+    }
+    st.unconfirmed++;
+    st.pending = null;
+    const a = view?.actions.find((x) => x.actionId === actionId);
+    const again = st.unconfirmed < MAX_HOVER_ATTEMPTS;
+    if (!again) st.gaveUp = `${actionId}:${championId}`;
+    log(
+      'warn',
+      `${LABEL[kind]} hover doğrulanamadı: PATCH yanıtı HTTP ${st.lastHover.status ?? '?'} ` +
+        `gövde: ${st.lastHover.body || '(boş)'}; istemcide şampiyon=${a?.championId ?? 'okunamadı'}` +
+        `${kind === 'pick' ? ` niyet=${view?.myPickIntent ?? 'okunamadı'}` : ''} ` +
+        `(gönderilen ${championId}); ${again ? 'bir kez daha denenecek' : 'tekrar denenmeyecek'}.`,
+    );
+    return false;
+  };
+
+  /** Hover, verify, and (once) re-hover. Resolves when settled; never throws. */
+  const hoverFlow = (
+    kind: Kind,
+    st: KindState,
+    actionId: number,
+    championId: number,
+    deadline: number,
+    warnings: string[],
+  ): Promise<HoverOutcome> => {
+    const myEpoch = epoch;
+    const run = async (): Promise<HoverOutcome> => {
+      let first = true;
+      for (;;) {
+        if (st.lastSent === championId) return 'confirmed';
+        if (st.unconfirmed >= MAX_HOVER_ATTEMPTS) return 'unconfirmed';
+        if (!first && (!active(kind) || st.locked || ctx.now() >= deadline)) return 'unconfirmed';
+        const sent = await hoverOnce(
+          kind,
+          st,
+          actionId,
+          championId,
+          deadline,
+          first ? warnings : [],
+          myEpoch,
+        );
+        first = false;
+        if (!sent) return 'failed';
+        if (await verifyHover(kind, st, actionId, championId, myEpoch)) return 'confirmed';
+        if (myEpoch !== epoch || state[kind] !== st) return 'failed';
+      }
+    };
+    const p: Promise<HoverOutcome> = run()
+      .catch((e: unknown): HoverOutcome => {
+        log('warn', `${LABEL[kind]} hover hatası: ${e instanceof Error ? e.message : String(e)}`);
+        return 'failed';
+      })
+      .finally(() => {
+        if (st.flight === p) st.flight = null;
+      });
+    st.flight = p;
+    return p;
   };
 
   const fire = async (kind: Kind): Promise<void> => {
     const st = state[kind];
     st.timer = null;
-    const view = latest;
     const myEpoch = epoch;
-    if (!view || !active(kind)) return;
-    const a = actionOf(kind, view);
-    if (!a || a.completed || st.locked || st.actionId !== a.actionId) return;
+    const stale = (): boolean => myEpoch !== epoch || state[kind] !== st;
+    if (!latest || !active(kind)) return;
+    const a0 = actionOf(kind, latest);
+    if (!a0 || a0.completed || st.locked || st.actionId !== a0.actionId) return;
+    if (st.flight) {
+      await st.flight;
+      if (stale() || st.locked || !active(kind)) return;
+    }
+    // Lock time: trust the client's current state, not the last event.
+    const fresh = await readSession();
+    if (stale() || st.locked || !active(kind)) return;
+    const view = fresh ?? latest;
+    const a = view.actions.find((x) => x.actionId === a0.actionId) ?? a0;
+    log(
+      'info',
+      `tanı: ${LABEL[kind]} kilit anı, ${fresh ? 'taze' : 'okunamadı, son olaydan'} durum: ` +
+        `faz=${view.phase} kalanMs=${view.timeLeftMs} eylem=${describeAction(kind, a)}`,
+    );
+    if (a.completed) {
+      st.locked = true;
+      log('info', `tanı: ${LABEL[kind]} eylemi istemcide zaten tamamlanmış, istek gönderilmedi.`);
+      return;
+    }
+    if (!a.inProgress) {
+      log('warn', `${LABEL[kind]} sırası henüz/artık bizde değil, kilitlenmedi.`);
+      return;
+    }
     const target = await decide(kind, view);
-    if (myEpoch !== epoch || st.locked || !active(kind)) return;
+    if (stale() || st.locked || !active(kind)) return;
     if (target === undefined) return;
     if (!target) {
       log('warn', `${LABEL[kind]} için uygun şampiyon bulunamadı, kilitlenmedi.`);
@@ -191,21 +369,78 @@ function start(ctx: EngineContext): () => void {
       return;
     }
     const deadline = st.deadline;
-    if (a.championId !== target.championId && st.lastSent !== target.championId) {
-      if (st.hovering) return;
-      const ok = await hover(kind, a.actionId, target.championId, deadline, target.warnings);
-      if (!ok || myEpoch !== epoch) return;
+    const id = target.championId;
+    let hovered = a.championId === id || st.lastSent === id;
+    if (!hovered && st.unconfirmed < MAX_HOVER_ATTEMPTS && st.gaveUp !== `${a.actionId}:${id}`) {
+      const outcome = await hoverFlow(kind, st, a.actionId, id, deadline, target.warnings);
+      if (stale() || !active(kind)) return;
+      if (outcome === 'failed') return;
+      hovered = outcome === 'confirmed';
     }
     if (st.locked) return;
     st.locked = true;
-    const res = await sendWithRetry(
-      ctx,
-      { method: 'POST', path: `/lol-champ-select/v1/session/actions/${a.actionId}/complete` },
-      { deadline, alive: () => myEpoch === epoch },
+
+    const path = `/lol-champ-select/v1/session/actions/${a.actionId}`;
+    const steps: { name: string; method: 'POST' | 'PATCH'; path: string; body?: unknown }[] = [];
+    if (hovered) steps.push({ name: 'POST /complete', method: 'POST', path: `${path}/complete` });
+    steps.push({
+      name: 'PATCH completed:true',
+      method: 'PATCH',
+      path,
+      body: { championId: id, completed: true },
+    });
+    steps.push({
+      name: 'POST /complete (tam eylem gövdesi)',
+      method: 'POST',
+      path: `${path}/complete`,
+      body: { ...(view.rawActions[a.actionId] ?? {}), championId: id, completed: true },
+    });
+    let tried = 0;
+    for (const step of steps) {
+      if (tried > 0 && ctx.now() + VERIFY_MS >= deadline) {
+        log('warn', `tanı: ${LABEL[kind]} kalan süre alternatif yöntem için yetmiyor, denenmedi.`);
+        break;
+      }
+      tried++;
+      const res = await sendWithRetry(
+        ctx,
+        { method: step.method, path: step.path, body: step.body },
+        { deadline, alive: () => myEpoch === epoch },
+      );
+      if (stale()) return;
+      if (!res.ok) {
+        log(
+          'error',
+          `${LABEL[kind]} kilitleme isteği başarısız (${step.name}): ${res.error ?? ''}`,
+        );
+        continue;
+      }
+      if (!st.sawCompleted) {
+        await wait(st, VERIFY_MS);
+        if (stale()) return;
+      }
+      let done = st.sawCompleted;
+      let seen: ActionView | undefined;
+      if (!done) {
+        const after = await readSession();
+        if (stale()) return;
+        seen = after?.actions.find((x) => x.actionId === a.actionId);
+        done = seen?.completed === true || st.sawCompleted;
+      }
+      if (done) {
+        log('info', `${LABEL[kind]} kilitlendi.`);
+        return;
+      }
+      log(
+        'warn',
+        `${LABEL[kind]} kilitleme doğrulanamadı (${step.name}, HTTP ${res.status ?? '?'}): ` +
+          `istemcideki eylem=${describeAction(kind, seen)}`,
+      );
+    }
+    log(
+      'error',
+      `${LABEL[kind]} kilitlenemedi: denenen yöntemlerin hiçbiri istemcide doğrulanmadı.`,
     );
-    if (myEpoch !== epoch) return;
-    if (res.ok) log('info', `${LABEL[kind]} kilitlendi.`);
-    else log('error', `${LABEL[kind]} kilitleme isteği başarısız: ${res.error ?? ''}`);
   };
 
   const handle = async (kind: Kind, view: ChampSelectView, mySeq: number): Promise<void> => {
@@ -218,7 +453,15 @@ function start(ctx: EngineContext): () => void {
       state[kind].actionId = a.actionId;
     }
     const cur = state[kind];
+    if (a.completed) cur.sawCompleted = true;
     if (a.completed || cur.locked || !active(kind)) return;
+
+    // The client now shows the hover we sent: confirm it without waiting for the re-read.
+    if (cur.pending !== null && reflectsHover(kind, view, a.actionId, cur.pending)) {
+      confirmHover(kind, cur, cur.pending);
+      cur.flight = null;
+      cur.wake?.();
+    }
 
     const target = await decide(kind, view);
     if (mySeq !== seq) return;
@@ -234,25 +477,63 @@ function start(ctx: EngineContext): () => void {
       }
     }
 
+    const lead = ctx.settings()[kind].lockSecondsBefore * 1000;
+    let delay: number | null = null;
     if (a.inProgress && !view.isInfinite) {
-      const delay = lockDelayMs({
-        timeLeftMs: view.timeLeftMs,
-        secondsBefore: ctx.settings()[kind].lockSecondsBefore,
-      });
+      delay = lockDelayMs({ timeLeftMs: view.timeLeftMs, secondsBefore: lead / 1000 });
       if (delay !== null) {
         cur.deadline = deadlineOf(view);
         cur.timer = ctx.setTimer(() => void fire(kind), delay);
       }
     }
+    const lockAt = delay === null ? 0 : ctx.now() + delay;
+    const short = delay !== null && view.timeLeftMs <= lead;
+    const sig = [
+      view.phase,
+      a.actionId,
+      a.inProgress,
+      a.completed,
+      a.championId,
+      target ? target.championId : 'yok',
+      delay !== null,
+      short,
+    ].join('|');
+    if (sig !== cur.lastDecision) {
+      cur.lastDecision = sig;
+      cur.lockAt = lockAt;
+      log(
+        'info',
+        `tanı: ${LABEL[kind]} karar: faz=${view.phase} kalanMs=${view.timeLeftMs} ` +
+          `eylem=${describeAction(kind, a)} hedef=${target ? target.championId : 'yok'} ` +
+          `kilitGecikmeMs=${delay === null ? 'yok' : Math.round(delay)} ` +
+          `kilitZamanı=${lockAt === 0 ? 'yok' : new Date(lockAt).toISOString()}`,
+      );
+      if (short) {
+        log(
+          'info',
+          `${LABEL[kind]}: kalan süre kısa, yarısında kilitlenecek (kalan ${view.timeLeftMs} ms ≤ ${lead} ms).`,
+        );
+      }
+    } else if (lockAt !== 0 && Math.abs(lockAt - cur.lockAt) > 2_000) {
+      cur.lockAt = lockAt;
+      log(
+        'info',
+        `tanı: ${LABEL[kind]} kilit zamanı değişti: kilitGecikmeMs=${Math.round(delay ?? 0)} ` +
+          `kilitZamanı=${new Date(lockAt).toISOString()} kalanMs=${view.timeLeftMs}`,
+      );
+    }
 
+    // A ban can only be hovered while it is in progress; pick intent works any time.
     if (
       target &&
       a.championId !== target.championId &&
       cur.lastSent !== target.championId &&
       cur.gaveUp !== `${a.actionId}:${target.championId}` &&
-      !cur.hovering
+      cur.flight === null &&
+      cur.unconfirmed < MAX_HOVER_ATTEMPTS &&
+      (kind === 'pick' || a.inProgress)
     ) {
-      await hover(kind, a.actionId, target.championId, deadlineOf(view), target.warnings);
+      void hoverFlow(kind, cur, a.actionId, target.championId, deadlineOf(view), target.warnings);
     }
   };
 
@@ -284,6 +565,7 @@ function start(ctx: EngineContext): () => void {
       const http = ctx.http();
       if (!http) return;
       const res = await http.get(SESSION_PATH);
+      logRequest(ctx, 'GET', SESSION_PATH, res);
       if (myEpoch !== epoch || res.status !== 200) return;
       await evaluate(res.body);
     } catch (e) {

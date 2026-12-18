@@ -63,6 +63,7 @@ function session(o: Opts = {}): any {
   if (o.ban) s.actions.push([action(10, 'ban', o.ban)]);
   s.actions.push([action(20, 'pick', o.pick ?? {})]);
   s.myTeam[0].assignedPosition = o.position ?? '';
+  s.myTeam[0].championPickIntent = o.pick?.championId ?? 0;
   const mate = { ...s.myTeam[0], cellId: 1, championId: 0, championPickIntent: 0 };
   const intents = o.intents ?? [];
   s.myTeam = [
@@ -94,12 +95,40 @@ function setup(
   };
   const state = { mode: opts.mode ?? 'summoners-rift' };
   const lists = { pickable: opts.pickable ?? [39, 1, 22], bannable: opts.bannable ?? [3, 4, 5] };
+  // A tiny fake client: it holds the "server" session and (unless told not to) applies
+  // accepted hovers / locks to it, so the module can verify them by re-reading.
+  const server: { session: any } = { session: structuredClone(opts.getSession ?? null) };
+  const reflect: {
+    hover: boolean;
+    lock: boolean | ((method: string, path: string, body: any) => boolean);
+  } = { hover: true, lock: true };
+  const apply = (method: string, path: string, body: any) => {
+    const m = /\/actions\/(\d+)(\/complete)?$/.exec(path);
+    const s = server.session;
+    if (!m || !s) return;
+    const id = Number(m[1]);
+    const act = s.actions.flat().find((a: any) => a.id === id);
+    if (!act) return;
+    const isLock = m[2] !== undefined || body?.completed === true;
+    const lockOk =
+      typeof reflect.lock === 'function' ? reflect.lock(method, path, body) : reflect.lock;
+    if (isLock ? !lockOk : !reflect.hover) return;
+    if (body?.championId !== undefined) act.championId = body.championId;
+    if (!isLock && act.type === 'pick') {
+      const me = s.myTeam.find((x: any) => x.cellId === s.localPlayerCellId);
+      if (me) me.championPickIntent = body.championId;
+    }
+    if (isLock) {
+      act.completed = true;
+      act.isInProgress = false;
+    }
+  };
   const http = {
     get: vi.fn(async (path: string) => {
       gets.push(path);
       if (path === PICKS) return { status: 200, body: lists.pickable };
       if (path === BANS) return { status: 200, body: lists.bannable };
-      if (path === SESSION) return { status: 200, body: opts.getSession ?? null };
+      if (path === SESSION) return { status: 200, body: structuredClone(server.session) };
       return { status: 404, body: null };
     }),
     request: vi.fn(async (method: string, path: string, body?: unknown) => {
@@ -108,7 +137,9 @@ function setup(
       counts[key] = (counts[key] ?? 0) + 1;
       const r = responses[key]?.(counts[key]);
       if (r === 'throw') throw new Error('boom');
-      return r ?? { status: 204, body: null };
+      const res = r ?? { status: 204, body: null };
+      if (res.status >= 200 && res.status < 300) apply(method, path, body);
+      return res;
     }),
   };
   const phaseCbs = new Set<(p: PhaseChange) => void>();
@@ -141,6 +172,7 @@ function setup(
     await vi.advanceTimersByTimeAsync(0);
   };
   const emit = async (data: unknown, eventType: LcuEvent['eventType'] = 'Update') => {
+    if (eventType !== 'Delete') server.session = structuredClone(data);
     for (const e of eventCbs) {
       if (typeof e.uri === 'string' ? e.uri === SESSION : e.uri.test(SESSION)) {
         e.cb({ uri: SESSION, eventType, data });
@@ -157,6 +189,8 @@ function setup(
     settings,
     state,
     lists,
+    reflect,
+    server,
     controls,
     log,
     phase,
@@ -283,7 +317,7 @@ describe('champion select module', () => {
     await t.phase('Lobby', 'ChampSelect');
     await t.emit(session());
     await vi.advanceTimersByTimeAsync(90_000);
-    expect(t.completes()).toHaveLength(3);
+    expect(t.completes().filter((c) => c.body === undefined)).toHaveLength(3);
     expect(t.log.list().some((e) => e.level === 'error')).toBe(true);
   });
 
@@ -579,5 +613,163 @@ describe('champion select module', () => {
     t.stop();
     await vi.advanceTimersByTimeAsync(100_000);
     expect(t.completes()).toHaveLength(0);
+  });
+
+  describe('verification and diagnostics', () => {
+    const msgs = (t: ReturnType<typeof setup>) => t.log.list().map((e) => e.message);
+    const LOCK_AT = 80_000;
+
+    it('confirms a reflected hover with "doğrulandı"', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(msgs(t).filter((m) => m.includes('doğrulandı'))).toHaveLength(1);
+      expect(t.patches()).toHaveLength(1);
+    });
+
+    it('an unreflected hover warns with status/body and is retried exactly once', async () => {
+      const t = setup();
+      t.reflect.hover = false;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      expect(t.patches()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.patches()).toHaveLength(2);
+      const warns = t.log.list().filter((e) => e.level === 'warn');
+      expect(
+        warns.some((w) => w.message.includes('doğrulanamadı') && w.message.includes('204')),
+      ).toBe(true);
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(t.patches()).toHaveLength(2);
+      expect(msgs(t).some((m) => m.includes('doğrulandı'))).toBe(false);
+    });
+
+    it('an event that reflects the hover confirms it early', async () => {
+      const t = setup();
+      t.reflect.hover = false;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await t.emit(session({ pick: { championId: 39 } }));
+      expect(msgs(t).filter((m) => m.includes('doğrulandı'))).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.patches()).toHaveLength(1);
+    });
+
+    it('lock POST that is not reflected falls back to PATCH completed:true', async () => {
+      const t = setup();
+      t.reflect.lock = (m) => m === 'PATCH';
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 100);
+      expect(t.completes()).toHaveLength(1);
+      expect(msgs(t).some((m) => m.includes('kilitlendi'))).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.patches().at(-1)).toEqual({
+        method: 'PATCH',
+        path: '/lol-champ-select/v1/session/actions/20',
+        body: { championId: 39, completed: true },
+      });
+      expect(msgs(t).filter((m) => m.includes('kilitleme doğrulanamadı'))).toHaveLength(1);
+      expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toEqual(['Seçim kilitlendi.']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.completes()).toHaveLength(1);
+      expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toHaveLength(1);
+    });
+
+    it('third alternative: POST complete with the full action object', async () => {
+      const t = setup();
+      t.reflect.lock = (m, _p, body) => m === 'POST' && body !== undefined;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 5_000);
+      const withBody = t.completes().find((c) => c.body !== undefined);
+      expect(withBody?.body).toMatchObject({
+        id: 20,
+        type: 'pick',
+        championId: 39,
+        completed: true,
+      });
+      expect(msgs(t).filter((m) => m.includes('kilitlendi'))).toHaveLength(1);
+    });
+
+    it('when every alternative fails: one error, no spam, never claims "kilitlendi"', async () => {
+      const t = setup();
+      t.reflect.lock = false;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 10_000);
+      const lockReqs = t.calls.filter(
+        (c) => c.path.endsWith('/complete') || (c.method === 'PATCH' && (c.body as any)?.completed),
+      );
+      expect(lockReqs).toHaveLength(3);
+      expect(t.log.list().filter((e) => e.level === 'error')).toHaveLength(1);
+      expect(msgs(t).some((m) => m.includes('kilitlendi'))).toBe(false);
+      const before = t.calls.length;
+      await t.emit(session({ pick: { championId: 39 } }));
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(t.calls).toHaveLength(before);
+    });
+
+    it('does not hover a ban while it is not in progress, only once it is', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session({ ban: { inProgress: false }, pick: { inProgress: false } }));
+      expect(t.patches().filter((p) => p.path.endsWith('/10'))).toHaveLength(0);
+      expect(t.patches().filter((p) => p.path.endsWith('/20'))).toHaveLength(1);
+      await t.emit(session({ ban: { inProgress: true }, pick: { inProgress: false } }));
+      expect(
+        t
+          .patches()
+          .filter((p) => p.path.endsWith('/10'))
+          .map((p) => p.body),
+      ).toEqual([{ championId: 3 }]);
+      await t.emit(session({ ban: { championId: 3 }, pick: { inProgress: false } }));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(t.patches().filter((p) => p.path.endsWith('/10'))).toHaveLength(1);
+    });
+
+    it('logs raw facts: phase, time left, action, target, lock time, short-time rule', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session({ ban: {}, pick: { inProgress: false }, timeLeftMs: 4_000 }));
+      const diag = msgs(t).filter((m) => m.startsWith('tanı:'));
+      const decision = diag.find((m) => m.includes('karar') && m.includes('Yasak'));
+      expect(decision).toContain('BAN_PICK');
+      expect(decision).toContain('4000');
+      expect(decision).toContain('id=10');
+      expect(decision).toContain('hedef=3');
+      expect(msgs(t).some((m) => m.includes('kalan süre kısa, yarısında kilitlenecek'))).toBe(true);
+      expect(diag.some((m) => m.includes('PATCH /lol-champ-select/v1/session/actions/10'))).toBe(
+        true,
+      );
+      // no per-event spam
+      const n = msgs(t).length;
+      await t.emit(session({ ban: {}, pick: { inProgress: false }, timeLeftMs: 3_900 }));
+      expect(msgs(t).length).toBe(n);
+    });
+
+    it('logs status and body start of non-2xx responses', async () => {
+      const t = setup();
+      t.responses['PATCH /lol-champ-select/v1/session/actions/20'] = () => ({
+        status: 400,
+        body: { message: 'x'.repeat(300) },
+      });
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      const line = msgs(t).find((m) => m.startsWith('tanı: PATCH') && m.includes('400'));
+      expect(line).toBeDefined();
+      expect(line!.length).toBeLessThan(400);
+      expect(line).toContain('gövde:');
+    });
+
+    it('logs the freshly re-read action at lock time', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await vi.advanceTimersByTimeAsync(LOCK_AT + 100);
+      expect(msgs(t).some((m) => m.startsWith('tanı:') && m.includes('kilit anı'))).toBe(true);
+    });
   });
 });

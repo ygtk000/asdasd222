@@ -16,6 +16,12 @@ export interface ChampSelectView {
   myPosition: Role | '';
   myPick: ActionView | null;
   myBan: ActionView | null;
+  /** championPickIntent of the local player's myTeam entry (0 when none). */
+  myPickIntent: number;
+  /** Every action in the session (all actors), in order. */
+  actions: ActionView[];
+  /** Raw action objects by id, as the client sent them. */
+  rawActions: Record<number, Record<string, unknown>>;
   /** False when the session has no ban action at all (blind pick). */
   hasBanPhase: boolean;
   teammateIntents: number[];
@@ -86,6 +92,9 @@ export function parseChampSelect(raw: unknown): ChampSelectView | null {
       myPosition: position ?? '',
       myPick: pickAction(actions, localCellId, 'pick'),
       myBan: pickAction(actions, localCellId, 'ban'),
+      myPickIntent: me ? num(me.championPickIntent) : 0,
+      actions: actions.map(toView),
+      rawActions: Object.fromEntries(actions.map((a) => [num(a.id), a])),
       hasBanPhase: actions.some((a) => a.type === 'ban'),
       teammateIntents: positive(mates.map((m) => m.championPickIntent)),
       teamBans: positive(Array.isArray(bans.myTeamBans) ? bans.myTeamBans : []),
