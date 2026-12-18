@@ -1,31 +1,26 @@
-const REDACTED_KEYS: ReadonlySet<string> = new Set([
+const REDACT_SUBSTRINGS: readonly string[] = [
   'token',
-  'authorization',
   'password',
-  'accesstoken',
-  'idtoken',
-  'refreshtoken',
-  'sessiontoken',
-  'remotingauthtoken',
-]);
+  'secret',
+  'encryptionkey',
+  'authorization',
+];
 
-const NAME_KEYS: ReadonlySet<string> = new Set([
+const NAME_SUFFIXES: readonly string[] = [
   'summonername',
+  'internalname',
   'gamename',
+  'displayname',
   'tagline',
   'riotid',
-  'riotidgamename',
-  'riotidtagline',
-  'displayname',
-]);
+];
 
-const ID_KEYS: ReadonlySet<string> = new Set([
-  'puuid',
-  'summonerid',
-  'accountid',
-  'obfuscatedpuuid',
-  'obfuscatedsummonerid',
-]);
+const ID_SUFFIXES: readonly string[] = ['summonerid', 'accountid', 'puuid'];
+
+const REDACTED = '[REDACTED]';
+
+const endsWithAny = (key: string, suffixes: readonly string[]): boolean =>
+  suffixes.some((s) => key.endsWith(s));
 
 /** Aynı örnek içinde aynı değere aynı takma adı veren, girdiyi değiştirmeyen temizleyici. */
 export function createSanitizer(): (value: unknown) => unknown {
@@ -47,17 +42,25 @@ export function createSanitizer(): (value: unknown) => unknown {
     if (Array.isArray(value)) return value.map(walk);
     if (value === null || typeof value !== 'object') return value;
     const out: Record<string, unknown> = {};
+    const set = (key: string, v: unknown): void => {
+      Object.defineProperty(out, key, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    };
     for (const [key, v] of Object.entries(value)) {
       const lower = key.toLowerCase();
-      const isLeaf = v === null || typeof v !== 'object';
-      if (REDACTED_KEYS.has(lower)) {
-        out[key] = '[REDACTED]';
-      } else if (isLeaf && v !== null && NAME_KEYS.has(lower)) {
-        out[key] = pseudonymFor('Player', v);
-      } else if (isLeaf && v !== null && ID_KEYS.has(lower)) {
-        out[key] = pseudonymFor(key, v);
+      const isName = endsWithAny(lower, NAME_SUFFIXES);
+      const isId = !isName && endsWithAny(lower, ID_SUFFIXES);
+      if (REDACT_SUBSTRINGS.some((p) => lower.includes(p))) {
+        set(key, REDACTED);
+      } else if ((isName || isId) && v !== null) {
+        if (typeof v === 'object') set(key, REDACTED);
+        else set(key, pseudonymFor(isName ? 'Player' : lower, v));
       } else {
-        out[key] = walk(v);
+        set(key, walk(v));
       }
     }
     return out;

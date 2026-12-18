@@ -46,7 +46,9 @@ Sonuç adım adım HTTP durum kodlarıyla ekrana yazılır.
 
 ## UYARI: paylaşmadan önce kontrol edin
 
-Temizleyici (sanitizer) yalnızca sabit bir anahtar listesini bilir. Bu liste dışındaki alanlarda **çağrıcı adınız (summoner name), Riot ID'niz ya da başka bir tanımlayıcı** kalmış olabilir. Göndermeden önce `recordings/` altındaki dosyaları açıp kendi adınızı ve tanımlayıcıları arayın; bulursanız silin.
+Temizleyici (sanitizer) alanları yalnızca anahtar adındaki desenlere göre ayıklar (ör. `token`, `password`, `...SummonerName`, `...Puuid`); değerin içeriğine bakmaz. Bu desenler dışındaki alanlarda **çağrıcı adınız (summoner name), Riot ID'niz ya da başka bir tanımlayıcı** kalmış olabilir. Göndermeden önce `recordings/` altındaki dosyaları açıp kendi adınızı ve tanımlayıcıları arayın; bulursanız silin.
+
+Özellikle `/lol-perks/v1/pages` kayıtları **kendi rün sayfası adlarınızı** içerir; bunlar serbest metindir ve temizlenmez. Rün sayfası adlarında ya da başka serbest metin alanlarında adınız geçebilir, dosyaları göndermeden önce gözle tarayın.
 
 `recordings/` klasörü git tarafından yok sayılır, bu yüzden dosyaları elle paylaşmanız gerekir.
 
