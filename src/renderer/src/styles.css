@@ -719,8 +719,11 @@ select.text-input {
 }
 .chip {
   min-width: 56px;
-  height: 30px;
-  padding: 0 10px;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 10px;
+  line-height: 1.25;
+  text-align: center;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 15px;

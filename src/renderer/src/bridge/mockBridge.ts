@@ -79,7 +79,7 @@ const style = (id: number, name: string, keystones: number[], rows: number[][]) 
   ],
 });
 
-/** Same shape as the real `/lol-perks/v1/styles` answer (ids only, no perk names). */
+/** Same shape as the real `/lol-perks/v1/styles` answer (ids only; names come from the perks answer). */
 export const mockStyles = [
   style(
     8400,
@@ -113,12 +113,71 @@ export const mockStyles = [
   ),
 ];
 
+/** Turkish perk names for the mock only; the real app reads them from the client. */
+const MOCK_PERK_NAMES: [number, string][] = [
+  [8437, 'Hortlağın Pençesi'],
+  [8439, 'Artçı Sarsıntı'],
+  [8465, 'Gardiyan'],
+  [8446, 'Yıkım'],
+  [8463, 'Yaşam Kaynağı'],
+  [8401, 'Kalkan Darbesi'],
+  [8429, 'Koşullandırma'],
+  [8444, 'Kemik Zırhı'],
+  [8473, 'Kemik Zırhı II'],
+  [8451, 'Aşırı Büyüme'],
+  [8453, 'Dirilme'],
+  [8242, 'Dayanmazlık'],
+  [8005, 'Ölümcül Tempo'],
+  [8008, 'Hızlı Adımlar'],
+  [8021, 'Çevik Ayak Hareketi'],
+  [8010, 'Yenilmez'],
+  [9101, 'Aşırı Şifa'],
+  [9111, 'Zafer'],
+  [8009, 'Zihin Varlığı'],
+  [9104, 'Efsane: Tempo'],
+  [9105, 'Efsane: Can Çalma'],
+  [9103, 'Efsane: Şifa'],
+  [8014, 'Son Nefes'],
+  [8017, 'Parçala'],
+  [8299, 'Son Direniş'],
+  [8369, 'İlk Saldırı'],
+  [8360, 'Sınırsız Kitap'],
+  [8358, 'Dünya Yürüyüşçüsü'],
+  [8306, 'Hextech Flaşıkıtı'],
+  [8304, 'Büyülü Ayakkabılar'],
+  [8321, 'Bedava Hediyeler'],
+  [8313, 'Üçlü Etki'],
+  [8352, 'Zaman Bükücü'],
+  [8345, 'Bisküvi Dağıtımı'],
+  [8347, 'Kozmik Bilgi'],
+  [8410, 'Onaylanmış Hız'],
+  [8316, 'Minyon Bozucu'],
+  [5001, 'Zamanla Can Artışı'],
+  [5005, 'Saldırı Hızı'],
+  [5007, 'Yetenek Hızı'],
+  [5008, 'Değişken Kuvvet'],
+  [5010, 'Hareket Hızı'],
+  [5011, 'Can'],
+  [5013, 'Dayanıklılık ve Direnç'],
+];
+
+/** Same shape as the real `/lol-perks/v1/perks` answer, for every id in `mockStyles`. */
+export const mockPerks = MOCK_PERK_NAMES.map(([id, name]) => ({
+  id,
+  name,
+  shortDesc: `${name} için kısa açıklama (örnek).`,
+  slotType: id >= 5000 && id < 6000 ? 'kStatMod' : 'kMixedRegularSplashable',
+  iconPath: `/lol-game-data/assets/v1/perk-images/${id}.png`,
+}));
+
 export interface MockOptions {
   champions?: ChampionInfo[];
   /** Owned champion ids; null = client offline (owned query fails). */
   owned?: number[] | null;
   /** Rune styles answer; null = client offline (styles query fails). */
   styles?: unknown[] | null;
+  /** Perks answer; null = the perks query fails. */
+  perks?: unknown[] | null;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -139,6 +198,7 @@ export function createMockBridge(
   const champions = opts.champions ?? mockChampions;
   const owned = opts.owned === undefined ? mockOwnedIds : opts.owned;
   const styles = opts.styles === undefined ? mockStyles : opts.styles;
+  const perks = opts.perks === undefined ? mockPerks : opts.perks;
   let snapshot: AppSnapshot = { ...baseSnapshot(), ...initial };
   const subs = new Set<(s: AppSnapshot) => void>();
   const calls: Record<string, unknown[][]> = {};
@@ -172,6 +232,8 @@ export function createMockBridge(
       rec('queryLcu', [p]);
       if (p === '/lol-perks/v1/styles')
         return Promise.resolve(styles === null ? { ok: false } : { ok: true, data: styles });
+      if (p === '/lol-perks/v1/perks')
+        return Promise.resolve(perks === null ? { ok: false } : { ok: true, data: perks });
       if (p !== '/lol-champions/v1/owned-champions-minimal' || owned === null)
         return Promise.resolve({ ok: false });
       const data = champions.map((c) => ({

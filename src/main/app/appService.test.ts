@@ -262,6 +262,7 @@ describe('createAppService', () => {
     const s = setup();
     await s.service.init();
     expect(await s.service.queryLcu('/lol-perks/v1/styles')).toEqual({ ok: true, data: STYLES });
+    expect(await s.service.queryLcu('/lol-perks/v1/perks')).toEqual({ ok: true, data: STYLES });
     expect(await s.service.queryLcu('/lol-summoner/v1/current-summoner')).toEqual({ ok: false });
   });
 

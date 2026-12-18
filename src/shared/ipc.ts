@@ -32,6 +32,7 @@ export interface ChampionInfo {
 export const LCU_QUERY_PATHS = [
   '/lol-champions/v1/owned-champions-minimal',
   '/lol-perks/v1/styles',
+  '/lol-perks/v1/perks',
 ] as const;
 export type LcuQueryPath = (typeof LCU_QUERY_PATHS)[number];
 

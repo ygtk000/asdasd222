@@ -8,7 +8,7 @@ const httpWith = (status: number, body: unknown = [1]) => {
 };
 
 describe('createLcuQuery', () => {
-  it('returns data for the two whitelisted paths', async () => {
+  it('returns data for the three whitelisted paths', async () => {
     const { http, get } = httpWith(200, { a: 1 });
     const q = createLcuQuery(() => http);
     expect(await q('/lol-champions/v1/owned-champions-minimal')).toEqual({
@@ -16,13 +16,22 @@ describe('createLcuQuery', () => {
       data: { a: 1 },
     });
     expect(await q('/lol-perks/v1/styles')).toEqual({ ok: true, data: { a: 1 } });
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(await q('/lol-perks/v1/perks')).toEqual({ ok: true, data: { a: 1 } });
+    expect(get).toHaveBeenCalledTimes(3);
   });
 
   it('rejects non-whitelisted paths without calling the client', async () => {
     const { http, get } = httpWith(200);
     const q = createLcuQuery(() => http);
-    for (const p of ['/lol-summoner/v1/current-summoner', '/lol-perks/v1/styles?x=1', 5, null, {}])
+    for (const p of [
+      '/lol-summoner/v1/current-summoner',
+      '/lol-perks/v1/styles?x=1',
+      '/lol-perks/v1/perks/8437',
+      '/lol-perks/v1/pages',
+      5,
+      null,
+      {},
+    ])
       expect(await q(p)).toEqual({ ok: false });
     expect(get).not.toHaveBeenCalled();
   });

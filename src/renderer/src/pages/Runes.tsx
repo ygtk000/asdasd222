@@ -14,7 +14,7 @@ const SLOT_WARNING = 'Rün slotu';
 export function Runes({ snapshot, api }: { snapshot: AppSnapshot; api: Bridge }) {
   const t = strings.runes;
   const { champions, ownedIds } = useChampions(api, snapshot.connection);
-  const { styles, loading } = useRuneStyles(api, snapshot.connection);
+  const { styles, perkNames, loading } = useRuneStyles(api, snapshot.connection);
   const [editing, setEditing] = useState<RuneTemplate | 'new' | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -81,6 +81,7 @@ export function Runes({ snapshot, api }: { snapshot: AppSnapshot; api: Bridge })
         <RuneEditor
           key={editing === 'new' ? 'new' : `${editing.championId}-${editing.role ?? ''}`}
           styles={styles}
+          perkNames={perkNames}
           champions={champions}
           ownedIds={ownedIds}
           {...(editing !== 'new' && { initial: editing })}

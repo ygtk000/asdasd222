@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { Role, RuneTemplate } from '../../../main/storage/settings';
 import type { ChampionInfo } from '../../../shared/ipc';
-import type { RuneSlot, RuneStyle } from '../bridge/useRuneStyles';
+import type { PerkInfo, RuneSlot, RuneStyle } from '../bridge/useRuneStyles';
 import { strings } from '../strings';
 import { ChampionPicker } from './ChampionPicker';
 import { ChampionIcon } from './PriorityList';
@@ -15,16 +15,18 @@ const SHARD = 'kStatMod';
 const slotsOfType = (s: RuneStyle | undefined, type: string): RuneSlot[] =>
   s ? s.slots.filter((x) => x.type === type) : [];
 
-/** Selectable chips for one slot. Names/icons are not in the styles data: the id is shown. */
+/** Selectable chips for one slot. Names come from the perks data; the id is the fallback. */
 function Chips({
   label,
   perks,
+  perkNames,
   value,
   disabled,
   onPick,
 }: {
   label: string;
   perks: number[];
+  perkNames: Map<number, PerkInfo>;
   value: number | null;
   disabled?: boolean;
   onPick: (id: number) => void;
@@ -33,18 +35,22 @@ function Chips({
     <div className="chip-group" role="group" aria-label={label}>
       <span className="chip-label">{label}</span>
       <div className="chips">
-        {perks.map((id) => (
-          <button
-            key={id}
-            type="button"
-            className="chip"
-            aria-pressed={value === id}
-            disabled={disabled === true && value !== id}
-            onClick={() => onPick(id)}
-          >
-            {id}
-          </button>
-        ))}
+        {perks.map((id) => {
+          const info = perkNames.get(id);
+          return (
+            <button
+              key={id}
+              type="button"
+              className="chip"
+              {...(info?.desc && { title: info.desc })}
+              aria-pressed={value === id}
+              disabled={disabled === true && value !== id}
+              onClick={() => onPick(id)}
+            >
+              {info?.name ?? id}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -54,6 +60,7 @@ const nullArr = (n: number): (number | null)[] => Array.from({ length: n }, () =
 
 export function RuneEditor({
   styles,
+  perkNames,
   champions,
   ownedIds,
   initial,
@@ -64,6 +71,7 @@ export function RuneEditor({
   onCancel,
 }: {
   styles: RuneStyle[];
+  perkNames: Map<number, PerkInfo>;
   champions: ChampionInfo[];
   ownedIds: Set<number> | null;
   initial?: RuneTemplate;
@@ -250,6 +258,7 @@ export function RuneEditor({
           <h3>{t.primaryTitle}</h3>
           {keystoneSlot && (
             <Chips
+              perkNames={perkNames}
               label={t.keystone}
               perks={keystoneSlot.perks}
               value={keystone}
@@ -258,6 +267,7 @@ export function RuneEditor({
           )}
           {regularSlots.map((s, i) => (
             <Chips
+              perkNames={perkNames}
               key={i}
               label={t.primaryRune(i + 1)}
               perks={s.perks}
@@ -286,6 +296,7 @@ export function RuneEditor({
           <p className="muted">{t.subHelp}</p>
           {subSlots.map((s, i) => (
             <Chips
+              perkNames={perkNames}
               key={`${subId}-${i}`}
               label={t.subRune(i + 1)}
               perks={s.perks}
@@ -297,6 +308,7 @@ export function RuneEditor({
           <h3>{t.shardsTitle}</h3>
           {shardSlots.map((s, i) => (
             <Chips
+              perkNames={perkNames}
               key={i}
               label={t.shard(i + 1)}
               perks={s.perks}

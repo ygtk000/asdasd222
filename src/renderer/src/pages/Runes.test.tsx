@@ -22,7 +22,12 @@ const AHRI: RuneTemplate = {
 };
 
 async function openPage(
-  opts: { templates?: RuneTemplate[]; styles?: unknown[] | null; warnings?: string[] } = {},
+  opts: {
+    templates?: RuneTemplate[];
+    styles?: unknown[] | null;
+    perks?: unknown[] | null;
+    warnings?: string[];
+  } = {},
 ): Promise<MockBridge> {
   const settings = baseSnapshot().settings;
   settings.runes.templates = opts.templates ?? [];
@@ -32,6 +37,7 @@ async function openPage(
       champions: CHAMPS,
       owned: [1, 3, 4],
       ...(opts.styles !== undefined && { styles: opts.styles }),
+      ...(opts.perks !== undefined && { perks: opts.perks }),
     },
   );
   render(<App bridge={bridge} />);
@@ -41,8 +47,22 @@ async function openPage(
 }
 
 const group = (name: string) => screen.getByRole('group', { name });
+const PERK_NAMES: Record<number, string> = {
+  8437: 'Hortlağın Pençesi',
+  8439: 'Artçı Sarsıntı',
+  8446: 'Yıkım',
+  8444: 'Kemik Zırhı',
+  8453: 'Dirilme',
+  9101: 'Aşırı Şifa',
+  9111: 'Zafer',
+  9104: 'Efsane: Tempo',
+  8014: 'Son Nefes',
+  5005: 'Saldırı Hızı',
+  5010: 'Hareket Hızı',
+  5013: 'Dayanıklılık ve Direnç',
+};
 const pick = (g: string, id: number) =>
-  fireEvent.click(within(group(g)).getByRole('button', { name: String(id) }));
+  fireEvent.click(within(group(g)).getByRole('button', { name: PERK_NAMES[id] ?? String(id) }));
 
 async function openEditor() {
   const btn = (await screen.findByRole('button', { name: 'Yeni şablon' })) as HTMLButtonElement;
@@ -95,25 +115,58 @@ describe('Runes page editor', () => {
     expect(b.calls.saveRuneTemplate![0]![0]).toMatchObject({ role: 'MIDDLE', name: 'Benim' });
   });
 
+  it('shows perk names on chips (stat mods too) with the description as tooltip', async () => {
+    await openPage();
+    await openEditor();
+    const keystone = within(group('Anahtar taş')).getByRole('button', {
+      name: 'Hortlağın Pençesi',
+    });
+    expect(keystone.getAttribute('title')).toBeTruthy();
+    expect(within(group('Parça 1')).getByRole('button', { name: 'Saldırı Hızı' })).toBeTruthy();
+    expect(within(group('Parça 1')).queryByRole('button', { name: '5005' })).toBeNull();
+  });
+
+  it('falls back to ids when the perks query fails and editing still works', async () => {
+    const b = await openPage({ perks: null });
+    await openEditor();
+    expect(within(group('Anahtar taş')).getByRole('button', { name: '8437' })).toBeTruthy();
+    const fb = (g: string, id: number) =>
+      fireEvent.click(within(group(g)).getByRole('button', { name: String(id) }));
+    fb('Anahtar taş', 8437);
+    fb('Ana rün 1', 8446);
+    fb('Ana rün 2', 8444);
+    fb('Ana rün 3', 8453);
+    fb('İkincil sıra 1', 9101);
+    fb('İkincil sıra 3', 8014);
+    fb('Parça 1', 5005);
+    fb('Parça 2', 5010);
+    fb('Parça 3', 5013);
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(b.calls.saveRuneTemplate).toHaveLength(1));
+  });
+
   it('blocks two secondary runes from the same slot', async () => {
     await openPage();
     await openEditor();
     pick('İkincil sıra 1', 9101);
     const other = within(group('İkincil sıra 1')).getByRole('button', {
-      name: '9111',
+      name: PERK_NAMES[9111]!,
     }) as HTMLButtonElement;
     expect(other.disabled).toBe(true);
     pick('İkincil sıra 2', 9104);
     // two chosen: the third slot is closed too
     const third = within(group('İkincil sıra 3')).getByRole('button', {
-      name: '8014',
+      name: PERK_NAMES[8014]!,
     }) as HTMLButtonElement;
     expect(third.disabled).toBe(true);
     // deselecting frees the slot again
     pick('İkincil sıra 1', 9101);
     expect(
-      (within(group('İkincil sıra 3')).getByRole('button', { name: '8014' }) as HTMLButtonElement)
-        .disabled,
+      (
+        within(group('İkincil sıra 3')).getByRole('button', {
+          name: PERK_NAMES[8014]!,
+        }) as HTMLButtonElement
+      ).disabled,
     ).toBe(false);
   });
 
