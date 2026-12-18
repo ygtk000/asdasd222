@@ -6,12 +6,16 @@ import type { AppSettings } from '../storage/settings';
 
 export type TimerId = unknown;
 
-/** Implemented in Task 6. */
 export interface Controls {
   isStopped(): boolean;
+  stopSelection(): void;
+  stopLobby(): void;
   actionEnabled(a: 'pick' | 'ban' | 'runes'): boolean;
+  setActionEnabled(a: 'pick' | 'ban' | 'runes', on: boolean): void;
   markManual(a: 'pick' | 'ban'): void;
   isManual(a: 'pick' | 'ban'): boolean;
+  onChange(cb: () => void): () => void;
+  handlePhase(c: PhaseChange): void;
 }
 
 export interface EngineContext {
