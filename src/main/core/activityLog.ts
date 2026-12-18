@@ -8,6 +8,8 @@ export interface ActivityEntry extends ActivityEntryInput {
   t: number;
 }
 
+export type ActivityLog = ReturnType<typeof createActivityLog>;
+
 export function createActivityLog(max = 300): {
   add(entry: ActivityEntryInput): void;
   list(): readonly ActivityEntry[];
