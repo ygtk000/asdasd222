@@ -5,7 +5,7 @@ export type CommandRunner = (command: string, args: readonly string[]) => Promis
 
 export function parseClientCommandLine(commandLine: string): LcuCredentials | null {
   const port = /--app-port=(\d+)/.exec(commandLine)?.[1];
-  const token = /--remote-auth-token=([^"\s]+)/.exec(commandLine)?.[1];
+  const token = /--(?:remoting|remote)-auth-token=([^"\s]+)/.exec(commandLine)?.[1];
   if (port === undefined || token === undefined) return null;
   return { port: Number(port), token };
 }
@@ -53,8 +53,10 @@ export async function discoverCredentials(
     const creds = parseClientCommandLine(line);
     if (creds) return creds;
   }
+  const names = [...new Set(lines.flatMap((l) => l.match(/--[\w-]+(?==)/g) ?? []))];
   onDiagnostic(
-    `${lines.length} komut satırı bulundu ama hiçbirinde --app-port ve --remote-auth-token birlikte yok.`,
+    `${lines.length} komut satırı bulundu ama hiçbirinde port ve token birlikte yok. ` +
+      `Bayrak adları: ${names.join(' ') || '(yok)'}`,
   );
   return null;
 }

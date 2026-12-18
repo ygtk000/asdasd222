@@ -14,6 +14,18 @@ describe('parseClientCommandLine', () => {
       token: 'ab_C-d12',
     });
   });
+  it('istemcinin kullandığı --remoting-auth-token adını da okur', () => {
+    expect(
+      parseClientCommandLine(
+        '"LeagueClientUx.exe" "--riotclient-auth-token=zzz" "--remoting-auth-token=ab_C-d12" "--app-port=51234"',
+      ),
+    ).toEqual({ port: 51234, token: 'ab_C-d12' });
+  });
+  it('riotclient token ve portunu karıştırmaz', () => {
+    expect(
+      parseClientCommandLine('"x" "--riotclient-auth-token=zzz" "--riotclient-app-port=1111"'),
+    ).toBeNull();
+  });
   it('token yoksa null', () => {
     expect(parseClientCommandLine('x --app-port=51234')).toBeNull();
   });
@@ -84,6 +96,17 @@ describe('discoverCredentials tanılama', () => {
     );
     const text = messages.join('\n');
     expect(text).toContain('port');
+    expect(text).not.toContain('SECRET123');
+  });
+  it('bulunamayınca bayrak adlarını (değerleri değil) listeler', async () => {
+    const messages: string[] = [];
+    await discoverCredentials(
+      async () => '"x.exe" "--foo-bar=SECRET123" "--baz=1" --plain',
+      (m) => messages.push(m),
+    );
+    const text = messages.join('\n');
+    expect(text).toContain('--foo-bar');
+    expect(text).toContain('--baz');
     expect(text).not.toContain('SECRET123');
   });
 });
