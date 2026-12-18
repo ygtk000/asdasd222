@@ -99,7 +99,10 @@ export interface CliDeps {
 }
 
 const defaultDeps: CliDeps = {
-  discover: () => discoverCredentials(),
+  discover: () =>
+    discoverCredentials(undefined, (message) => {
+      console.error(`[ayrıntı] ${message}`);
+    }),
   createHttp: createLcuHttp,
   connectSocket: connectLcuSocket,
   now: () => new Date(),
