@@ -1,0 +1,9 @@
+node_modules
+dist
+recordings
+pnpm-lock.yaml
+.claude
+.superpowers
+docs
+README.md
+.mcp.json
