@@ -8,6 +8,7 @@ import type { PageId } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { ActivityLog } from './pages/ActivityLog';
 import { AutoAccept } from './pages/AutoAccept';
+import { ChampSelect } from './pages/ChampSelect';
 import { Dashboard } from './pages/Dashboard';
 import { strings } from './strings';
 
@@ -25,12 +26,16 @@ function Shell() {
         <main className="content">
           {page === 'dashboard' && <Dashboard snapshot={snapshot} />}
           {page === 'auto-accept' && <AutoAccept snapshot={snapshot} api={api} />}
+          {page === 'champ-select' && <ChampSelect snapshot={snapshot} api={api} />}
           {page === 'log' && <ActivityLog log={snapshot.log} />}
-          {page !== 'dashboard' && page !== 'log' && page !== 'auto-accept' && (
-            <Page title={strings.nav[page]}>
-              <p className="muted">{strings.placeholder}</p>
-            </Page>
-          )}
+          {page !== 'dashboard' &&
+            page !== 'log' &&
+            page !== 'auto-accept' &&
+            page !== 'champ-select' && (
+              <Page title={strings.nav[page]}>
+                <p className="muted">{strings.placeholder}</p>
+              </Page>
+            )}
         </main>
       </div>
     </div>
