@@ -1,0 +1,20 @@
+appId: io.github.lol-helper
+productName: LoL Yardımcısı
+asar: true
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+artifactName: lol-helper-setup-${version}.${ext}
+publish: null
+forceCodeSigning: false
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true

@@ -14,7 +14,8 @@
     "format": "prettier --write .",
     "recorder": "tsx tools/lcu-recorder/main.ts",
     "dev": "electron-vite dev",
-    "build": "electron-vite build"
+    "build": "electron-vite build",
+    "dist": "electron-vite build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "ws": "^8.23.3"
@@ -28,6 +29,7 @@
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
@@ -42,5 +44,11 @@
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
-  "main": "./out/main/index.js"
+  "main": "./out/main/index.js",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild"
+    ]
+  }
 }
