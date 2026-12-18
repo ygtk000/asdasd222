@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Role } from '../../storage/settings';
-import { chooseBan, choosePick, lockDelayMs, remainingMs } from './decide';
+import {
+  chooseBan,
+  choosePick,
+  classifyCandidate,
+  explainCandidates,
+  lockDelayMs,
+  remainingMs,
+} from './decide';
 import type { ChampSelectView } from './session';
 
 const view = (over: Partial<ChampSelectView> = {}): ChampSelectView => ({
@@ -171,5 +178,86 @@ describe('remainingMs', () => {
     expect(remainingMs(v(20_000, 5), 1_000_000)).toBe(20_000);
     expect(remainingMs(v(20_000, 1_200_000), 1_000_000)).toBe(20_000); // snapshot in the future
     expect(remainingMs(v(20_000, 1_000_000), 1_120_001)).toBe(20_000);
+  });
+});
+
+describe('classifyCandidate', () => {
+  const v = view({
+    teamBans: [1],
+    enemyBans: [2],
+    teammatePicks: [3],
+    enemyPicks: [4],
+    teammateIntents: [5],
+    disallowTeammateHoverBan: true,
+  });
+  const all = new Set([1, 2, 3, 4, 5, 6]);
+  it('names every rejection reason for a ban', () => {
+    const r = (id: number) => classifyCandidate('ban', v, id, all);
+    expect([1, 2, 3, 4, 5, 6, 7].map(r)).toEqual([
+      'takım-yasağı',
+      'rakip-yasağı',
+      'takım-arkadaşı-seçti',
+      'rakip-seçti',
+      'takım-arkadaşı-hover',
+      null,
+      'listede-yok',
+    ]);
+  });
+  it('ignores teammate hover for picks and when hover bans are allowed', () => {
+    expect(classifyCandidate('pick', v, 5, all)).toBeNull();
+    expect(classifyCandidate('ban', { ...v, disallowTeammateHoverBan: false }, 5, all)).toBeNull();
+  });
+});
+
+describe('explainCandidates', () => {
+  it('explains every candidate of a ban with no result', () => {
+    const line = explainCandidates({
+      kind: 'ban',
+      view: view({
+        teamBans: [1],
+        enemyBans: [2],
+        teammatePicks: [3],
+        enemyPicks: [4],
+        teammateIntents: [5],
+        disallowTeammateHoverBan: true,
+      }),
+      role: 'MIDDLE',
+      byRole: byRole({ MIDDLE: [1, 2, 3] }),
+      general: [4, 5, 7],
+      allowed: new Set([1, 2, 3, 4, 5]),
+      blind: false,
+    });
+    expect(line.startsWith('tanı: ')).toBe(true);
+    expect(line).toContain('pozisyon=MIDDLE');
+    expect(line).toContain('rol=[1,2,3]');
+    expect(line).toContain('genel=[4,5,7]');
+    expect(line).toContain('listeBoyutu=5');
+    expect(line).toContain('1=takım-yasağı');
+    expect(line).toContain('2=rakip-yasağı');
+    expect(line).toContain('3=takım-arkadaşı-seçti');
+    expect(line).toContain('4=rakip-seçti');
+    expect(line).toContain('5=takım-arkadaşı-hover');
+    expect(line).toContain('7=listede-yok(bannable)');
+  });
+  it('uses pickable naming, "-" for no role, ignores role list when blind, caps lists', () => {
+    const many = Array.from({ length: 40 }, (_, i) => 100 + i);
+    const line = explainCandidates({
+      kind: 'pick',
+      view: view({ myPosition: '' }),
+      role: '',
+      byRole: byRole({ MIDDLE: [1] }),
+      general: many,
+      allowed: new Set(),
+      blind: true,
+    });
+    expect(line).toContain('pozisyon=-');
+    expect(line).toContain('rol=[]');
+    expect(line).toContain('listeBoyutu=0');
+    expect(line).toContain('100=listede-yok(pickable)');
+    expect(line).toContain(
+      'genel=[100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,…+25]',
+    );
+    expect(line).toContain('129=');
+    expect(line).not.toContain('130=');
   });
 });

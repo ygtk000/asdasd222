@@ -131,9 +131,11 @@ function setup(
       act.isInProgress = false;
     }
   };
+  const listFail = { on: false };
   const http = {
     get: vi.fn(async (path: string) => {
       gets.push(path);
+      if (listFail.on && (path === PICKS || path === BANS)) return { status: 500, body: null };
       if (path === PICKS) return { status: 200, body: lists.pickable };
       if (path === BANS) return { status: 200, body: lists.bannable };
       if (path === SESSION) return { status: 200, body: structuredClone(server.session) };
@@ -203,6 +205,7 @@ function setup(
     settings,
     state,
     lists,
+    listFail,
     reflect,
     server,
     controls,
@@ -983,6 +986,121 @@ describe('champion select module', () => {
       await t.emit(session());
       await vi.advanceTimersByTimeAsync(LOCK_AT + 100);
       expect(msgs(t).some((m) => m.startsWith('tanı:') && m.includes('kilit anı'))).toBe(true);
+    });
+  });
+
+  describe('fresh candidate lists', () => {
+    const msgs = (t: ReturnType<typeof setup>) => t.log.list().map((e) => e.message);
+    const banSession = (o: Opts = {}) => session({ ban: {}, pick: { inProgress: false }, ...o });
+    const banPatches = (t: ReturnType<typeof setup>) =>
+      t.patches().filter((c) => c.path.endsWith('/actions/10'));
+    const banLocks = (t: ReturnType<typeof setup>) =>
+      t.locks().filter((c) => c.path.includes('/actions/10'));
+
+    it('an empty first bannable list is not kept: a later fetch hovers and locks the ban', async () => {
+      const t = setup({ bannable: [] });
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(banSession());
+      expect(banPatches(t)).toHaveLength(0);
+      expect(msgs(t).some((m) => m.startsWith('tanı: aday bulunamadı'))).toBe(true);
+      expect(msgs(t).filter((m) => m.startsWith('tanı: aday bulunamadı'))).toHaveLength(1);
+      t.lists.bannable = [3, 4, 5];
+      await vi.advanceTimersByTimeAsync(2_100); // re-evaluates without a new event
+      expect(banPatches(t).map((c) => c.body)).toEqual([{ championId: 3 }]);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(banLocks(t).map((c) => c.body)).toEqual([{ championId: 3, completed: true }]);
+    });
+
+    it('re-evaluates on a later event with a fresh list when the first one was empty', async () => {
+      const t = setup({ bannable: [] });
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(banSession());
+      t.lists.bannable = [3, 4, 5];
+      await t.emit(banSession());
+      expect(banPatches(t).map((c) => c.body)).toEqual([{ championId: 3 }]);
+    });
+
+    it('re-fetches the list at lock time and uses it', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(banSession());
+      expect(banPatches(t).map((c) => c.body)).toEqual([{ championId: 3 }]);
+      await vi.advanceTimersByTimeAsync(40_000); // cache is far older than 2 s now
+      t.lists.bannable = [4, 5]; // 3 is no longer bannable
+      const before = t.gets.filter((g) => g === BANS).length;
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(t.gets.filter((g) => g === BANS).length).toBeGreaterThan(before);
+      expect(banLocks(t).at(-1)?.body).toEqual({ championId: 4, completed: true });
+    });
+
+    it('fetches freshly at lock time even when the cache is younger than 2 s', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(banSession({ timeLeftMs: 9_000 })); // lock fires ~1 s later
+      const before = t.gets.filter((g) => g === BANS).length;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(t.gets.filter((g) => g === BANS).length).toBe(before + 1);
+    });
+
+    it('a failing list fetch does nothing and logs once', async () => {
+      const t = setup();
+      t.listFail.on = true;
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(banSession());
+      await t.emit(banSession());
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(t.calls).toHaveLength(0);
+      expect(msgs(t).filter((m) => m.startsWith('Yasak listesi alınamadı'))).toHaveLength(1);
+    });
+
+    it('explains every rejected candidate in one tanı warn line', async () => {
+      const t = setup({
+        bannable: [5, 6],
+        ban: { general: [3, 4, 5, 6, 7, 8, 9], byRole: { ...defaultSettings.ban.byRole } },
+      });
+      await t.phase('Lobby', 'ChampSelect');
+      const s = banSession({ teamBans: [3], enemyBans: [4], intents: [5] });
+      s.disallowBanningTeammateHoveredChampions = true;
+      s.myTeam[1].championId = 0;
+      s.myTeam.push({ ...s.myTeam[0], cellId: 7, championId: 6, championPickIntent: 0 });
+      s.theirTeam = [{ cellId: 8, championId: 7 }];
+      await t.emit(s);
+      const line = t.log.list().find((e) => e.message.startsWith('tanı: aday bulunamadı'));
+      expect(line?.level).toBe('warn');
+      const m = line!.message;
+      expect(m).toContain('genel=[3,4,5,6,7,8,9]');
+      expect(m).toContain('listeBoyutu=2');
+      expect(m).toContain('3=takım-yasağı');
+      expect(m).toContain('4=rakip-yasağı');
+      expect(m).toContain('5=takım-arkadaşı-hover');
+      expect(m).toContain('6=takım-arkadaşı-seçti');
+      expect(m).toContain('7=rakip-seçti');
+      expect(m).toContain('8=listede-yok(bannable)');
+    });
+
+    it('puts bannable=N / pickable=N on the normal decision lines', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(banSession());
+      expect(
+        msgs(t).some((m) => m.startsWith('tanı: Yasak karar') && m.includes('bannable=3')),
+      ).toBe(true);
+      expect(
+        msgs(t).some((m) => m.startsWith('tanı: Seçim karar') && m.includes('pickable=3')),
+      ).toBe(true);
+    });
+
+    it('does not flag manual when the client shows a champion we sent, and logs evidence otherwise', async () => {
+      const t = setup();
+      await t.phase('Lobby', 'ChampSelect');
+      await t.emit(session());
+      await t.emit(session({ pick: { championId: 22 } }));
+      expect(t.controls.isManual('pick')).toBe(true);
+      const ev = msgs(t).filter((m) => m.startsWith('tanı: elle değişiklik kanıtı'));
+      expect(ev).toHaveLength(1);
+      expect(ev[0]).toContain('istemcide şampiyon=22');
+      expect(ev[0]).toContain('bizim gönderdiklerimiz=[39]');
+      expect(ev[0]).toContain('intent=22');
     });
   });
 });

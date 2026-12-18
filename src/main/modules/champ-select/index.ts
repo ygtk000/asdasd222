@@ -1,5 +1,5 @@
 import type { EngineContext, ModuleManifest, TimerId } from '../../shared/module';
-import { chooseBan, choosePick, lockDelayMs, remainingMs } from './decide';
+import { chooseBan, choosePick, explainCandidates, lockDelayMs, remainingMs } from './decide';
 import { logRequest, sendWithRetry } from './request';
 import { parseChampSelect, type ActionView, type ChampSelectView } from './session';
 
@@ -24,6 +24,12 @@ const COMPLETE_VERIFY_MS = 1_200;
 const MAX_LOCK_SEQUENCES = 2;
 const LOCK_RETRY_MS = 2_000;
 const LOCK_RETRY_MIN_LEFT_MS = 3_000;
+/** A cached candidate list older than this (or empty) is never used for a decision. */
+const LIST_MAX_AGE_MS = 2_000;
+/** A decision that found no target is re-evaluated this often (at most). */
+const NO_TARGET_RETRY_MS = 2_000;
+/** A lock that could not read the list is tried once more after this. */
+const LIST_RETRY_MS = 1_000;
 
 type HoverOutcome = 'confirmed' | 'unconfirmed' | 'failed';
 
@@ -47,6 +53,10 @@ interface KindState {
   /** The client reported this action as completed. */
   sawCompleted: boolean;
   lastDecision: string;
+  /** Last "no candidate" explanation that was logged (not repeated while unchanged). */
+  lastExplain: string;
+  /** A lock attempt that could not read the list was already re-scheduled once. */
+  listRetried: boolean;
   lockAt: number;
   locked: boolean;
   /** The timer phase this state belongs to (state is per action AND phase). */
@@ -72,6 +82,8 @@ const freshState = (): KindState => ({
   lastHover: {},
   sawCompleted: false,
   lastDecision: '',
+  lastExplain: '',
+  listRetried: false,
   lockAt: 0,
   locked: false,
   phase: '',
@@ -106,7 +118,22 @@ const lockPhaseOk = (kind: Kind, phase: string): boolean =>
 
 function start(ctx: EngineContext): () => void {
   const state: Record<Kind, KindState> = { pick: freshState(), ban: freshState() };
-  const lists = new Map<string, Promise<Set<number> | null>>();
+  interface ListCache {
+    set: Set<number> | null;
+    at: number;
+    phase: string;
+    flight: Promise<Set<number> | null> | null;
+    failLogged: boolean;
+  }
+  const freshCache = (): ListCache => ({
+    set: null,
+    at: 0,
+    phase: '',
+    flight: null,
+    failLogged: false,
+  });
+  const lists: Record<Kind, ListCache> = { pick: freshCache(), ban: freshCache() };
+  const retryTimers: Record<Kind, TimerId | null> = { pick: null, ban: null };
   let latest: ChampSelectView | null = null;
   let latestRaw: unknown = null;
   /** false once we know we left ChampSelect; unknown (null) is allowed. */
@@ -125,15 +152,22 @@ function start(ctx: EngineContext): () => void {
     st.timer = null;
   };
 
+  const clearRetry = (kind: Kind): void => {
+    if (retryTimers[kind] !== null) ctx.clearTimer(retryTimers[kind]);
+    retryTimers[kind] = null;
+  };
+
   const resetAll = (): void => {
     epoch++;
     seq++;
     for (const k of KINDS) {
       clearTimerOf(k);
+      clearRetry(k);
       state[k].wake?.(); // drop any verification wait (its timer too)
       state[k] = freshState();
     }
-    lists.clear();
+    lists.pick = freshCache();
+    lists.ban = freshCache();
     latest = null;
     latestRaw = null;
   };
@@ -151,48 +185,98 @@ function start(ctx: EngineContext): () => void {
     );
   };
 
-  const getList = (kind: Kind, phase: string): Promise<Set<number> | null> => {
-    const key = `${kind}:${phase}`;
-    const cached = lists.get(key);
-    if (cached) return cached;
-    const p = (async (): Promise<Set<number> | null> => {
+  /** One GET of the list; a single request per kind is ever in flight. */
+  const fetchList = (kind: Kind, phase: string): Promise<Set<number> | null> => {
+    const c = lists[kind];
+    if (c.flight) return c.flight;
+    const myEpoch = epoch;
+    const run = async (): Promise<Set<number> | null> => {
       try {
         const http = ctx.http();
         if (!http) return null;
         const res = await http.get(LIST_PATH[kind]);
         logRequest(ctx, 'GET', LIST_PATH[kind], res, phase);
         if (res.status !== 200 || !Array.isArray(res.body)) throw new Error(`HTTP ${res.status}`);
-        return new Set(res.body.filter((x): x is number => typeof x === 'number'));
+        const set = new Set(res.body.filter((x): x is number => typeof x === 'number'));
+        if (myEpoch === epoch) {
+          c.set = set;
+          c.at = ctx.now();
+          c.phase = phase;
+          c.failLogged = false;
+        }
+        return set;
       } catch (e) {
-        lists.delete(key); // retry on a later event
-        log(
-          'warn',
-          `${LABEL[kind]} listesi alınamadı: ${e instanceof Error ? e.message : String(e)}`,
-        );
+        if (myEpoch === epoch && !c.failLogged) {
+          c.failLogged = true;
+          log(
+            'warn',
+            `${LABEL[kind]} listesi alınamadı: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
         return null;
       }
-    })();
-    lists.set(key, p);
+    };
+    const p: Promise<Set<number> | null> = run().finally(() => {
+      if (c.flight === p) c.flight = null;
+    });
+    c.flight = p;
     return p;
   };
 
+  /**
+   * The list for a decision. A cached copy is reused only when it is non-empty, from this
+   * phase and at most LIST_MAX_AGE_MS old; `force` (lock time) always fetches.
+   */
+  const getList = (kind: Kind, phase: string, force: boolean): Promise<Set<number> | null> => {
+    const c = lists[kind];
+    const usable =
+      c.set !== null && c.set.size > 0 && c.phase === phase && ctx.now() - c.at <= LIST_MAX_AGE_MS;
+    if (!force && usable) return Promise.resolve(c.set);
+    return fetchList(kind, phase);
+  };
+
+  interface Decision {
+    target: { championId: number; warnings: string[] } | null;
+    listSize: number;
+  }
+
+  /** `undefined`: the list is unknown (fetch failed), do nothing. */
   const decide = async (
     kind: Kind,
     view: ChampSelectView,
-  ): Promise<{ championId: number; warnings: string[] } | null | undefined> => {
-    const set = await getList(kind, view.phase);
-    if (!set) return undefined; // unknown: do nothing
+    force: boolean,
+  ): Promise<Decision | undefined> => {
+    const set = await getList(kind, view.phase, force);
+    if (!set) return undefined;
     const s = ctx.settings()[kind];
     const base = { view, role: view.myPosition, byRole: s.byRole, general: s.general };
+    const blind = !view.hasBanPhase;
+    let target: Decision['target'];
     if (kind === 'pick') {
-      return choosePick({ ...base, pickable: set, blind: !view.hasBanPhase });
+      target = choosePick({ ...base, pickable: set, blind });
+    } else {
+      const r = chooseBan({ ...base, bannable: set });
+      target = r ? { ...r, warnings: [] } : null;
     }
-    const r = chooseBan({ ...base, bannable: set });
-    return r ? { ...r, warnings: [] } : null;
+    if (!target) {
+      const line = explainCandidates({ ...base, kind, allowed: set, blind });
+      const st = state[kind];
+      if (st.lastExplain !== line) {
+        st.lastExplain = line;
+        log('warn', line);
+      }
+    }
+    return { target, listSize: set.size };
   };
 
-  const markManual = (kind: Kind): void => {
+  const markManual = (kind: Kind, view: ChampSelectView, shown: number): void => {
     clearTimerOf(kind);
+    log(
+      'info',
+      `tanı: elle değişiklik kanıtı: istemcide şampiyon=${shown}, ` +
+        `bizim gönderdiklerimiz=[${[...state[kind].sent].join(',')}], ` +
+        `intent=${kind === 'pick' ? view.myPickIntent : '-'}`,
+    );
     log('info', `${LABEL[kind]} elle değiştirildi, otomasyon bu işlem için durdu.`);
     ctx.controls?.markManual(kind);
   };
@@ -372,6 +456,14 @@ function start(ctx: EngineContext): () => void {
     }
   };
 
+  /** The client holds a champion that neither we nor our current target explain. */
+  const isForeign = (st: KindState, shown: number, target: number | null): boolean =>
+    shown !== 0 &&
+    !st.sent.has(shown) &&
+    shown !== st.lastSent &&
+    shown !== st.pending &&
+    shown !== target;
+
   const lockNow = async (
     kind: Kind,
     st: KindState,
@@ -414,15 +506,24 @@ function start(ctx: EngineContext): () => void {
       );
       return;
     }
-    const target = await decide(kind, view);
+    // Always a fresh list right before the lock decision.
+    const decision = await decide(kind, view, true);
     if (stale() || st.locked || !active(kind)) return;
-    if (target === undefined) return;
+    if (decision === undefined) {
+      const left = st.deadline - ctx.now();
+      if (!st.listRetried && left > LIST_RETRY_MS + 1_500) {
+        st.listRetried = true;
+        st.timer = ctx.setTimer(() => void fire(kind), LIST_RETRY_MS);
+      }
+      return;
+    }
+    const target = decision.target;
     if (!target) {
       log('warn', `${LABEL[kind]} için uygun şampiyon bulunamadı, kilitlenmedi.`);
       return;
     }
-    if (a.championId !== 0 && !st.sent.has(a.championId) && a.championId !== target.championId) {
-      markManual(kind);
+    if (isForeign(st, a.championId, target.championId)) {
+      markManual(kind, view, a.championId);
       return;
     }
     const deadline = st.deadline;
@@ -565,18 +666,27 @@ function start(ctx: EngineContext): () => void {
       cur.wake?.();
     }
 
-    const target = await decide(kind, view);
+    const decision = await decide(kind, view, false);
     if (mySeq !== seq) return;
-    if (target === undefined) return;
+    if (decision === undefined) return;
+    const { target, listSize } = decision;
 
-    if (a.championId !== 0 && !cur.sent.has(a.championId)) {
-      if (target && target.championId === a.championId) {
-        cur.sent.add(a.championId);
-        cur.lastSent = a.championId;
-      } else {
-        markManual(kind);
-        return;
-      }
+    // No target yet (e.g. the client had not filled the list): look again shortly.
+    clearRetry(kind);
+    if (!target) {
+      retryTimers[kind] = ctx.setTimer(() => {
+        retryTimers[kind] = null;
+        if (latestRaw !== null && inSelect !== false) void evaluate(latestRaw);
+      }, NO_TARGET_RETRY_MS);
+    }
+
+    if (isForeign(cur, a.championId, target?.championId ?? null)) {
+      markManual(kind, view, a.championId);
+      return;
+    }
+    if (a.championId !== 0 && !cur.sent.has(a.championId) && target?.championId === a.championId) {
+      cur.sent.add(a.championId);
+      cur.lastSent = a.championId;
     }
 
     const lead = ctx.settings()[kind].lockSecondsBefore * 1000;
@@ -604,6 +714,7 @@ function start(ctx: EngineContext): () => void {
       a.completed,
       a.championId,
       target ? target.championId : 'yok',
+      listSize,
       delay !== null,
       short,
     ].join('|');
@@ -615,6 +726,7 @@ function start(ctx: EngineContext): () => void {
         `tanı: ${LABEL[kind]} karar: faz=${view.phase} kalanMs=${view.timeLeftMs} ` +
           `gerçekKalanMs=${Math.round(left)} ` +
           `eylem=${describeAction(kind, a)} hedef=${target ? target.championId : 'yok'} ` +
+          `${kind === 'ban' ? 'bannable' : 'pickable'}=${listSize} ` +
           `kilitGecikmeMs=${delay === null ? 'yok' : Math.round(delay)} ` +
           `kilitZamanı=${lockAt === 0 ? 'yok' : new Date(lockAt).toISOString()}`,
       );

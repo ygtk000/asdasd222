@@ -14,21 +14,71 @@ function candidates(i: Priorities, useRole: boolean): number[] {
   return [...roleList, ...i.general];
 }
 
-function taken(view: ChampSelectView): Set<number> {
-  return new Set([...view.teamBans, ...view.enemyBans, ...view.teammatePicks, ...view.enemyPicks]);
+export type Rejection =
+  | 'listede-yok'
+  | 'takım-yasağı'
+  | 'rakip-yasağı'
+  | 'takım-arkadaşı-seçti'
+  | 'rakip-seçti'
+  | 'takım-arkadaşı-hover';
+
+type DecideKind = 'pick' | 'ban';
+
+/**
+ * Why a candidate cannot be used (null when it can). Single source of truth: the
+ * choosers skip with it and the diagnostics print it. `allowed` is the client's
+ * pickable / bannable set.
+ */
+export function classifyCandidate(
+  kind: DecideKind,
+  view: ChampSelectView,
+  id: number,
+  allowed: ReadonlySet<number>,
+): Rejection | null {
+  if (view.teamBans.includes(id)) return 'takım-yasağı';
+  if (view.enemyBans.includes(id)) return 'rakip-yasağı';
+  if (view.teammatePicks.includes(id)) return 'takım-arkadaşı-seçti';
+  if (view.enemyPicks.includes(id)) return 'rakip-seçti';
+  if (kind === 'ban' && view.disallowTeammateHoverBan && view.teammateIntents.includes(id)) {
+    return 'takım-arkadaşı-hover';
+  }
+  if (!allowed.has(id)) return 'listede-yok';
+  return null;
+}
+
+const ID_CAP = 15;
+const capIds = (ids: number[]): string =>
+  `[${ids.slice(0, ID_CAP).join(',')}${ids.length > ID_CAP ? `,…+${ids.length - ID_CAP}` : ''}]`;
+
+/** One diagnostic line explaining why every candidate was rejected. */
+export function explainCandidates(
+  i: Priorities & { kind: DecideKind; allowed: ReadonlySet<number>; blind: boolean },
+): string {
+  const roleList = !i.blind && i.role !== '' ? i.byRole[i.role] : [];
+  const unique = [...new Set([...roleList, ...i.general])];
+  const listName = i.kind === 'ban' ? 'bannable' : 'pickable';
+  const reasons = unique.slice(0, ID_CAP * 2).map((id) => {
+    const why = classifyCandidate(i.kind, i.view, id, i.allowed);
+    return `${id}=${why === 'listede-yok' ? `listede-yok(${listName})` : (why ?? 'uygun')}`;
+  });
+  return (
+    `tanı: aday bulunamadı (${i.kind === 'ban' ? 'yasak' : 'seçim'}): ` +
+    `pozisyon=${i.role === '' ? '-' : i.role} rol=${capIds(roleList)} genel=${capIds(i.general)} ` +
+    `listeBoyutu=${i.allowed.size} nedenler: ${reasons.length > 0 ? reasons.join(', ') : '(aday yok)'}`
+  );
 }
 
 export function choosePick(
   i: Priorities & { pickable: ReadonlySet<number>; blind: boolean },
 ): { championId: number; warnings: string[] } | null {
-  const blocked = taken(i.view);
   const warnings: string[] = [];
   for (const id of candidates(i, !i.blind)) {
-    if (blocked.has(id)) continue;
-    if (!i.pickable.has(id)) {
+    const why = classifyCandidate('pick', i.view, id, i.pickable);
+    if (why === 'listede-yok') {
       warnings.push(`Şampiyon ${id} sahip değilsin veya seçilemiyor`);
       continue;
     }
+    if (why) continue;
     return { championId: id, warnings };
   }
   return null;
@@ -37,10 +87,8 @@ export function choosePick(
 export function chooseBan(
   i: Priorities & { bannable: ReadonlySet<number> },
 ): { championId: number } | null {
-  const blocked = taken(i.view);
-  const hovered = new Set(i.view.disallowTeammateHoverBan ? i.view.teammateIntents : []);
   const id = candidates(i, true).find(
-    (c) => i.bannable.has(c) && !blocked.has(c) && !hovered.has(c),
+    (c) => classifyCandidate('ban', i.view, c, i.bannable) === null,
   );
   return id === undefined ? null : { championId: id };
 }
