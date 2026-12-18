@@ -13,5 +13,6 @@
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["src", "tools", "vitest.config.ts"]
+  "include": ["src", "tools", "vitest.config.ts", "electron.vite.config.ts"],
+  "exclude": ["src/renderer"]
 }

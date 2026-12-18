@@ -3,3 +3,5 @@ dist
 recordings/
 .env
 .superpowers/
+out/
+release/
