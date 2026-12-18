@@ -8,6 +8,8 @@ export type TimerId = unknown;
 
 export interface Controls {
   isStopped(): boolean;
+  isSelectionStopped(): boolean;
+  isLobbyStopped(): boolean;
   stopSelection(): void;
   stopLobby(): void;
   actionEnabled(a: 'pick' | 'ban' | 'runes'): boolean;

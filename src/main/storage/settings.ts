@@ -23,6 +23,7 @@ export interface AppSettings {
   pick: ChampSelectModuleSettings;
   ban: ChampSelectModuleSettings;
   runes: { enabled: boolean; templates: RuneTemplate[] };
+  general: { launchAtLogin: boolean };
   onboardingDone: boolean;
 }
 
@@ -40,5 +41,6 @@ export const defaultSettings: AppSettings = {
   pick: { enabled: false, lockSecondsBefore: 10, byRole: emptyByRole(), general: [] },
   ban: { enabled: false, lockSecondsBefore: 8, byRole: emptyByRole(), general: [] },
   runes: { enabled: false, templates: [] },
+  general: { launchAtLogin: false },
   onboardingDone: false,
 };

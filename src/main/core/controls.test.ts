@@ -14,6 +14,8 @@ describe('createControls', () => {
     const a = createControls();
     a.stopSelection();
     expect(a.isStopped()).toBe(true);
+    expect(a.isSelectionStopped()).toBe(true);
+    expect(a.isLobbyStopped()).toBe(false);
     const b = createControls();
     b.stopLobby();
     expect(b.isStopped()).toBe(true);

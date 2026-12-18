@@ -117,7 +117,7 @@ export function validateSettingsPatch(raw: unknown): Result {
   if (!isRecord(raw)) return fail('yama bir nesne olmalı');
   const top = checkKeys(
     raw,
-    ['locale', 'autoAccept', 'pick', 'ban', 'runes', 'onboardingDone'],
+    ['locale', 'autoAccept', 'pick', 'ban', 'runes', 'general', 'onboardingDone'],
     'settings',
   );
   if (top) return fail(top);
@@ -137,6 +137,14 @@ export function validateSettingsPatch(raw: unknown): Result {
       return fail('autoAccept.enabled: boolean');
     if ('delaySec' in a && !inRange(a.delaySec, 1, 5))
       return fail('autoAccept.delaySec: 1-5 olmalı');
+  }
+  if ('general' in raw) {
+    const g = raw.general;
+    if (!isRecord(g)) return fail('general: nesne bekleniyor');
+    const e = checkKeys(g, ['launchAtLogin'], 'general');
+    if (e) return fail(e);
+    if ('launchAtLogin' in g && typeof g.launchAtLogin !== 'boolean')
+      return fail('general.launchAtLogin: boolean');
   }
   for (const key of ['pick', 'ban'] as const) {
     if (key in raw) {

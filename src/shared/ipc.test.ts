@@ -7,6 +7,9 @@ const nine = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 describe('validateSettingsPatch', () => {
   it('accepts valid patches', () => {
     expect(ok({})).toBe(true);
+    expect(ok({ general: { launchAtLogin: true } })).toBe(true);
+    expect(ok({ general: { launchAtLogin: 'x' } })).toBe(false);
+    expect(ok({ general: { other: 1 } })).toBe(false);
     expect(ok({ autoAccept: { enabled: true, delaySec: 3 } })).toBe(true);
     expect(ok({ pick: { lockSecondsBefore: 10, general: [1, 2], byRole: { TOP: [3] } } })).toBe(
       true,

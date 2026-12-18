@@ -8,6 +8,7 @@ describe('defaultSettings', () => {
     expect(defaultSettings.ban.enabled).toBe(false);
     expect(defaultSettings.runes.enabled).toBe(false);
     expect(defaultSettings.onboardingDone).toBe(false);
+    expect(defaultSettings.general.launchAtLogin).toBe(false);
   });
 
   it('has the specified default values', () => {

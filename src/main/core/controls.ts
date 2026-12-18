@@ -17,6 +17,8 @@ export function createControls(): Controls {
 
   return {
     isStopped: () => selectionStopped || lobbyStopped,
+    isSelectionStopped: () => selectionStopped,
+    isLobbyStopped: () => lobbyStopped,
     stopSelection() {
       selectionStopped = true;
       notify();
