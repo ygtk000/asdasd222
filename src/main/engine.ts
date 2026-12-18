@@ -18,6 +18,8 @@ const MODULE = 'motor';
 export interface EngineDeps {
   connection: ConnectionManager;
   settings: () => AppSettings;
+  /** Optional shared log (e.g. also used by the ConnectionManager). */
+  log?: ActivityLog;
   modules?: ModuleManifest[];
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => TimerId;
@@ -41,7 +43,7 @@ export function createEngine(deps: EngineDeps): Engine {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((id) => clearTimeout(id as NodeJS.Timeout));
 
-  const log = createActivityLog();
+  const log = deps.log ?? createActivityLog();
   const emitter = new TypedEmitter<{ phase: PhaseChange }>((error) =>
     log.add({
       module: MODULE,
