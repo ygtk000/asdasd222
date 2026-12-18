@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+import type { Role } from '../../storage/settings';
+import { chooseBan, choosePick, lockDelayMs } from './decide';
+import type { ChampSelectView } from './session';
+
+const view = (over: Partial<ChampSelectView> = {}): ChampSelectView => ({
+  phase: 'BAN_PICK',
+  timeLeftMs: 30000,
+  nowMs: 0,
+  isInfinite: false,
+  localCellId: 0,
+  myPosition: 'MIDDLE',
+  myPick: null,
+  myBan: null,
+  hasBanPhase: true,
+  teammateIntents: [],
+  teamBans: [],
+  enemyBans: [],
+  teammatePicks: [],
+  enemyPicks: [],
+  disallowTeammateHoverBan: false,
+  ...over,
+});
+
+const byRole = (over: Partial<Record<Role, number[]>> = {}): Record<Role, number[]> => ({
+  TOP: [],
+  JUNGLE: [],
+  MIDDLE: [],
+  BOTTOM: [],
+  UTILITY: [],
+  ...over,
+});
+
+describe('choosePick', () => {
+  it('moves to the second role champion with a warning when the first is not owned', () => {
+    const r = choosePick({
+      view: view(),
+      role: 'MIDDLE',
+      byRole: byRole({ MIDDLE: [12, 13] }),
+      general: [],
+      pickable: new Set([13]),
+      blind: false,
+    });
+    expect(r).toEqual({
+      championId: 13,
+      warnings: ['Şampiyon 12 sahip değilsin veya seçilemiyor'],
+    });
+  });
+
+  it('skips banned, enemy and teammate picked champions', () => {
+    const r = choosePick({
+      view: view({ teamBans: [1], enemyBans: [2], teammatePicks: [3], enemyPicks: [4] }),
+      role: 'MIDDLE',
+      byRole: byRole({ MIDDLE: [1, 2, 3, 4, 5] }),
+      general: [],
+      pickable: new Set([1, 2, 3, 4, 5]),
+      blind: false,
+    });
+    expect(r).toEqual({ championId: 5, warnings: [] });
+  });
+
+  it('falls through to general after the role list', () => {
+    const r = choosePick({
+      view: view(),
+      role: 'MIDDLE',
+      byRole: byRole({ MIDDLE: [1] }),
+      general: [7],
+      pickable: new Set([7]),
+      blind: false,
+    });
+    expect(r?.championId).toBe(7);
+  });
+
+  it('uses general when role is empty', () => {
+    const r = choosePick({
+      view: view(),
+      role: '',
+      byRole: byRole({ MIDDLE: [1] }),
+      general: [7],
+      pickable: new Set([1, 7]),
+      blind: false,
+    });
+    expect(r?.championId).toBe(7);
+  });
+
+  it('ignores the role list in blind pick', () => {
+    const r = choosePick({
+      view: view(),
+      role: 'MIDDLE',
+      byRole: byRole({ MIDDLE: [1] }),
+      general: [7],
+      pickable: new Set([1, 7]),
+      blind: true,
+    });
+    expect(r?.championId).toBe(7);
+  });
+
+  it('returns null when nothing is eligible', () => {
+    const r = choosePick({
+      view: view({ enemyBans: [7] }),
+      role: 'MIDDLE',
+      byRole: byRole({ MIDDLE: [1] }),
+      general: [7],
+      pickable: new Set([7]),
+      blind: false,
+    });
+    expect(r).toBeNull();
+  });
+});
+
+describe('chooseBan', () => {
+  const base = { role: 'MIDDLE' as const, byRole: byRole({ MIDDLE: [1, 2] }), general: [] };
+
+  it('skips teammate hovered champion, then returns it once hover is gone', () => {
+    const bannable = new Set([1, 2]);
+    const hovered = view({ disallowTeammateHoverBan: true, teammateIntents: [1] });
+    expect(chooseBan({ ...base, view: hovered, bannable })).toEqual({ championId: 2 });
+    expect(
+      chooseBan({ ...base, view: view({ disallowTeammateHoverBan: true }), bannable }),
+    ).toEqual({ championId: 1 });
+  });
+
+  it('ignores teammate hover when the game allows banning it', () => {
+    const r = chooseBan({
+      ...base,
+      view: view({ teammateIntents: [1] }),
+      bannable: new Set([1, 2]),
+    });
+    expect(r).toEqual({ championId: 1 });
+  });
+
+  it('skips non-bannable and already banned champions, null when none', () => {
+    expect(
+      chooseBan({ ...base, view: view({ enemyBans: [1] }), bannable: new Set([1, 2]) }),
+    ).toEqual({ championId: 2 });
+    expect(chooseBan({ ...base, view: view(), bannable: new Set() })).toBeNull();
+  });
+});
+
+describe('lockDelayMs', () => {
+  it('waits until secondsBefore remain', () => {
+    expect(lockDelayMs({ timeLeftMs: 30000, secondsBefore: 10 })).toBe(20000);
+  });
+  it('halves the time in a short phase', () => {
+    expect(lockDelayMs({ timeLeftMs: 6000, secondsBefore: 10 })).toBe(3000);
+  });
+  it('returns null for zero, negative, NaN and infinite time', () => {
+    expect(lockDelayMs({ timeLeftMs: 0, secondsBefore: 10 })).toBeNull();
+    expect(lockDelayMs({ timeLeftMs: -5, secondsBefore: 10 })).toBeNull();
+    expect(lockDelayMs({ timeLeftMs: NaN, secondsBefore: 10 })).toBeNull();
+    expect(lockDelayMs({ timeLeftMs: Infinity, secondsBefore: 10 })).toBeNull();
+  });
+});
