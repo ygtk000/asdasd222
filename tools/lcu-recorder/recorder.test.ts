@@ -40,6 +40,7 @@ function setup(
     },
     onClose: (cb) => {
       closeCb = cb;
+      return () => {};
     },
     close: () => {},
   };

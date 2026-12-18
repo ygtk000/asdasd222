@@ -30,13 +30,28 @@ export function connectLcuSocket(creds: LcuCredentials): Promise<LcuSocket> {
       },
     });
     const eventListeners = new Set<(e: LcuEvent) => void>();
-    const closeListeners: (() => void)[] = [];
+    const closeListeners = new Set<() => void>();
     let opened = false;
+    let closed = false;
+    // Bir dinleyicinin hatası diğerlerini ve soket döngüsünü durdurmaz.
+    const safely = (fn: () => void): void => {
+      try {
+        fn();
+      } catch {
+        /* yalıtıldı */
+      }
+    };
+    const fireClose = (): void => {
+      if (closed) return;
+      closed = true;
+      for (const cb of [...closeListeners]) safely(cb);
+      closeListeners.clear();
+    };
 
     ws.on('message', (data) => {
       const event = parseEvent(data.toString());
       if (event === null) return;
-      for (const cb of [...eventListeners]) cb(event);
+      for (const cb of [...eventListeners]) safely(() => cb(event));
     });
     ws.on('open', () => {
       opened = true;
@@ -48,8 +63,19 @@ export function connectLcuSocket(creds: LcuCredentials): Promise<LcuSocket> {
             eventListeners.delete(cb);
           };
         },
+        /**
+         * Soket zaten kapandıysa `cb` hemen (eşzamanlı) çağrılır; böylece geç abone sonsuza dek
+         * beklemez. Dönen fonksiyon aboneliği bırakır.
+         */
         onClose(cb) {
-          closeListeners.push(cb);
+          if (closed) {
+            safely(cb);
+            return () => {};
+          }
+          closeListeners.add(cb);
+          return () => {
+            closeListeners.delete(cb);
+          };
         },
         close() {
           ws.close();
@@ -57,11 +83,17 @@ export function connectLcuSocket(creds: LcuCredentials): Promise<LcuSocket> {
       });
     });
     ws.on('error', (err) => {
-      if (!opened) reject(err);
+      if (!opened) {
+        reject(err);
+        return;
+      }
+      // Açılış sonrası hata sessizce yutulmaz: bağlantı kapanmış sayılır ve kapanış yolundan bildirilir.
+      ws.terminate();
+      fireClose();
     });
     ws.on('close', () => {
       if (!opened) return;
-      for (const cb of closeListeners) cb();
+      fireClose();
     });
   });
 }

@@ -14,6 +14,8 @@ export interface FakeLcuServer {
   /** WebSocket istemcilerinden gelen metin mesajları. */
   messages: string[];
   setResponse(method: string, path: string, res: HttpResponse): void;
+  /** Bu istek alınır ama asla yanıtlanmaz (zaman aşımı testleri). */
+  hang(method: string, path: string): void;
   stop(): Promise<void>;
 }
 
@@ -27,6 +29,7 @@ export async function startFakeLcuServer(opts: { token: string }): Promise<FakeL
   const messages: string[] = [];
   const responses = new Map<string, HttpResponse>();
   const sockets = new Set<WebSocket>();
+  const hanging = new Set<string>();
 
   const server: Server = createServer({ key: pems.private, cert: pems.cert }, (req, res) => {
     const chunks: Buffer[] = [];
@@ -40,6 +43,7 @@ export async function startFakeLcuServer(opts: { token: string }): Promise<FakeL
       const method = req.method ?? 'GET';
       const path = req.url ?? '/';
       requests.push({ method, path, body: text === '' ? undefined : JSON.parse(text) });
+      if (hanging.has(`${method} ${path}`)) return;
       const preset = responses.get(`${method} ${path}`);
       if (!preset) {
         res.writeHead(404).end();
@@ -86,6 +90,9 @@ export async function startFakeLcuServer(opts: { token: string }): Promise<FakeL
     },
     setResponse: (method, path, res) => {
       responses.set(`${method} ${path}`, res);
+    },
+    hang: (method, path) => {
+      hanging.add(`${method} ${path}`);
     },
     stop: async () => {
       for (const ws of sockets) ws.terminate();

@@ -70,6 +70,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     onEvent: () => () => {},
     onClose: (cb) => {
       closeCb = cb;
+      return () => {};
     },
     close: () => {
       socketCloses += 1;

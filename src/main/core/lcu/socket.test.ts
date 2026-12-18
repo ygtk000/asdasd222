@@ -55,6 +55,45 @@ describe('connectLcuSocket', () => {
     await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
   });
 
+  it('a throwing event listener does not stop later listeners', async () => {
+    const socket = await connectLcuSocket({ port: fake.port, token: 'secret' });
+    const got: LcuEvent[] = [];
+    socket.onEvent(() => {
+      throw new Error('boom');
+    });
+    socket.onEvent((e) => got.push(e));
+    fake.push(event);
+    await vi.waitFor(() => expect(got).toEqual([event]));
+    socket.close();
+  });
+
+  it('a throwing close listener does not stop later ones; late onClose fires immediately', async () => {
+    const socket = await connectLcuSocket({ port: fake.port, token: 'secret' });
+    const later = vi.fn();
+    socket.onClose(() => {
+      throw new Error('boom');
+    });
+    socket.onClose(later);
+    const off = socket.onClose(vi.fn());
+    expect(typeof off).toBe('function');
+    fake.closeSockets();
+    await vi.waitFor(() => expect(later).toHaveBeenCalledTimes(1));
+    const late = vi.fn();
+    socket.onClose(late);
+    expect(late).toHaveBeenCalledTimes(1);
+  });
+
+  it('unsubscribed close listener is not called', async () => {
+    const socket = await connectLcuSocket({ port: fake.port, token: 'secret' });
+    const cb = vi.fn();
+    socket.onClose(cb)();
+    const other = vi.fn();
+    socket.onClose(other);
+    fake.closeSockets();
+    await vi.waitFor(() => expect(other).toHaveBeenCalled());
+    expect(cb).not.toHaveBeenCalled();
+  });
+
   it('rejects when the token is wrong', async () => {
     await expect(connectLcuSocket({ port: fake.port, token: 'bad' })).rejects.toThrow();
   });

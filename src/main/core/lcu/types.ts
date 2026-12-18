@@ -26,6 +26,7 @@ export interface LcuEvent {
 export interface LcuSocket {
   /** Dönen fonksiyon aboneliği bırakır. */
   onEvent(cb: (e: LcuEvent) => void): () => void;
-  onClose(cb: () => void): void;
+  /** Kapanışta çağrılır; zaten kapalıysa hemen çağrılır. Dönen fonksiyon aboneliği bırakır. */
+  onClose(cb: () => void): () => void;
   close(): void;
 }

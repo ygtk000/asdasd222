@@ -47,3 +47,16 @@ describe('createLcuHttp', () => {
     expect(fake.requests).toEqual([{ method: 'PATCH', path: '/p', body: { a: 1 } }]);
   });
 });
+
+describe('createLcuHttp timeout', () => {
+  it('rejects when the server never answers', async () => {
+    const fake = await startFakeLcuServer({ token: 'secret' });
+    try {
+      fake.hang('GET', '/slow');
+      const http = createLcuHttp({ port: fake.port, token: 'secret' }, { timeoutMs: 150 });
+      await expect(http.get('/slow')).rejects.toThrow(/zaman aşımı/);
+    } finally {
+      await fake.stop();
+    }
+  });
+});
