@@ -6,7 +6,16 @@ import { createSanitizer } from './sanitize';
 
 const PHASE = '/lol-gameflow/v1/gameflow-phase';
 
-function setup(opts: { paths?: string[]; failOn?: string; hold?: boolean } = {}) {
+function setup(
+  opts: {
+    paths?: string[];
+    failOn?: string;
+    hold?: boolean;
+    sanitize?: (v: unknown) => unknown;
+    sinkClose?: () => Promise<void>;
+    log?: (m: string) => void;
+  } = {},
+) {
   const paths = opts.paths ?? [PHASE, '/a', '/b'];
   const gets: string[] = [];
   const releases: Array<() => void> = [];
@@ -40,7 +49,7 @@ function setup(opts: { paths?: string[]; failOn?: string; hold?: boolean } = {})
     write: (l) => lines.push(l),
     close: () => {
       closes += 1;
-      return Promise.resolve();
+      return opts.sinkClose?.() ?? Promise.resolve();
     },
   };
   let now = 100;
@@ -48,7 +57,8 @@ function setup(opts: { paths?: string[]; failOn?: string; hold?: boolean } = {})
     http,
     socket,
     sink,
-    sanitize: createSanitizer(),
+    sanitize: opts.sanitize ?? createSanitizer(),
+    ...(opts.log === undefined ? {} : { log: opts.log }),
     clock: () => now++,
     snapshotPaths: paths,
     eventPrefixes: ['/lol-gameflow', '/lol-lobby'],
@@ -154,5 +164,54 @@ describe('startRecording', () => {
     await s.rec.stop();
     await s.rec.done;
     expect(s.closes()).toBe(1);
+  });
+
+  it('sanitize hata fırlatırsa olay yolu çökmez, hata satırı yazılır, kayıt sürer', async () => {
+    let calls = 0;
+    const s = setup({
+      paths: [],
+      sanitize: (v) => {
+        calls += 1;
+        if (calls === 1) throw new Error('sanitize patladı');
+        return v;
+      },
+    });
+    await tick();
+    expect(() => s.emit(ev('/lol-lobby/v2/lobby'))).not.toThrow();
+    expect(s.lines[0]).toMatchObject({
+      kind: 'event',
+      uri: '/lol-lobby/v2/lobby',
+      error: 'sanitize patladı',
+    });
+    expect(s.lines[0]).not.toHaveProperty('data');
+    s.emit(ev('/lol-lobby/v2/lobby'));
+    expect(s.lines).toHaveLength(2);
+    expect(s.lines[1]).toMatchObject({ data: { summonerName: 'Real' } });
+  });
+
+  it('sanitize snapshot sırasında fırlatırsa error satırı olur ve tur sürer', async () => {
+    const s = setup({
+      sanitize: () => {
+        throw new Error('hep patlar');
+      },
+    });
+    await tick();
+    const snaps = s.lines.filter((l) => l.kind === 'snapshot');
+    expect(snaps).toHaveLength(3);
+    expect(snaps.every((l) => l.error === 'hep patlar')).toBe(true);
+  });
+
+  it('sink.close reddederse stop() reddeder, done yine çözülür; soket kapanışında işlenmemiş reddetme olmaz', async () => {
+    const logs: string[] = [];
+    const s = setup({
+      sinkClose: () => Promise.reject(new Error('disk dolu')),
+      log: (m) => logs.push(m),
+    });
+    await tick();
+    s.closeSocket();
+    await s.rec.done;
+    await tick();
+    expect(logs.join('\n')).toContain('disk dolu');
+    await expect(s.rec.stop()).rejects.toThrow('disk dolu');
   });
 });

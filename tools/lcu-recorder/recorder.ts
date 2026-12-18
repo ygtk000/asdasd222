@@ -35,10 +35,14 @@ export interface RecorderDeps {
   clock: () => number;
   snapshotPaths: readonly string[];
   eventPrefixes: readonly string[];
+  /** Yutulan hataları bildirmek için (isteğe bağlı). */
+  log?: (message: string) => void;
 }
 
 export function startRecording(deps: RecorderDeps): { stop(): Promise<void>; done: Promise<void> } {
   const { http, socket, sink, sanitize, clock, snapshotPaths, eventPrefixes } = deps;
+  const log = deps.log ?? (() => {});
+  const describe = (err: unknown): string => (err instanceof Error ? err.message : String(err));
   let closed = false;
   let running = false;
   let rerun = false;
@@ -49,7 +53,12 @@ export function startRecording(deps: RecorderDeps): { stop(): Promise<void>; don
   });
 
   const writeLine = (line: Parameters<RecordSink['write']>[0]): void => {
-    if (!closed) sink.write(line);
+    if (closed) return;
+    try {
+      sink.write(line);
+    } catch (err) {
+      log(`Satır yazılamadı (${line.uri}): ${describe(err)}`);
+    }
   };
 
   const snapshotOne = async (uri: string): Promise<void> => {
@@ -63,8 +72,7 @@ export function startRecording(deps: RecorderDeps): { stop(): Promise<void>; don
         data: sanitize(res.body),
       });
     } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      writeLine({ t: clock(), kind: 'snapshot', uri, status: 0, error });
+      writeLine({ t: clock(), kind: 'snapshot', uri, status: 0, error: describe(err) });
     }
   };
 
@@ -87,18 +95,32 @@ export function startRecording(deps: RecorderDeps): { stop(): Promise<void>; don
     }
   };
 
+  const runRound = (): void => {
+    snapshotRound().catch((err: unknown) => log(`Anlık görüntü turu başarısız: ${describe(err)}`));
+  };
+
   const unsubscribe = socket.onEvent((e) => {
     if (closed) return;
     if (eventPrefixes.some((p) => e.uri.startsWith(p))) {
-      writeLine({
-        t: clock(),
-        kind: 'event',
-        uri: e.uri,
-        eventType: e.eventType,
-        data: sanitize(e.data),
-      });
+      try {
+        writeLine({
+          t: clock(),
+          kind: 'event',
+          uri: e.uri,
+          eventType: e.eventType,
+          data: sanitize(e.data),
+        });
+      } catch (err) {
+        writeLine({
+          t: clock(),
+          kind: 'event',
+          uri: e.uri,
+          eventType: e.eventType,
+          error: describe(err),
+        });
+      }
     }
-    if (e.uri === PHASE_URI && e.eventType === 'Update') void snapshotRound();
+    if (e.uri === PHASE_URI && e.eventType === 'Update') runRound();
   });
 
   const finish = (): Promise<void> => {
@@ -120,10 +142,10 @@ export function startRecording(deps: RecorderDeps): { stop(): Promise<void>; don
   };
 
   socket.onClose(() => {
-    void finish();
+    finish().catch((err: unknown) => log(`Kayıt kapatılamadı: ${describe(err)}`));
   });
 
-  void snapshotRound();
+  runRound();
 
   return { stop: finish, done };
 }

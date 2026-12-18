@@ -27,6 +27,19 @@ describe('parseCliArgs', () => {
     expect(() => parseCliArgs(['probe-hover', '--champion', 'abc'])).toThrow(UsageError);
     expect(() => parseCliArgs(['explore'])).toThrow(UsageError);
   });
+
+  it('bilinmeyen -- bayraklarını reddeder, --out= ve --champion= biçimlerini kabul eder', () => {
+    expect(() => parseCliArgs(['record', '--bilinmeyen'])).toThrow(UsageError);
+    expect(() => parseCliArgs(['probe-runes', '--yes', '--force'])).toThrow(/--force/);
+    expect(() => parseCliArgs(['explore', '/x', '--outt', 'a'])).toThrow(UsageError);
+    expect(parseCliArgs(['record', '--out=dir'])).toEqual({ name: 'record', out: 'dir' });
+    expect(parseCliArgs(['probe-hover', '--champion=103', '--yes'])).toEqual({
+      name: 'probe-hover',
+      yes: true,
+      championId: 103,
+    });
+    expect(() => parseCliArgs(['record', '--out='])).toThrow(UsageError);
+  });
 });
 
 describe('defaultOutDir', () => {
@@ -39,6 +52,7 @@ describe('defaultOutDir', () => {
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
   const logs: string[] = [];
+  let socketCloses = 0;
   const requests: string[] = [];
   let created = 0;
   const http: LcuHttp = {
@@ -57,7 +71,9 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     onClose: (cb) => {
       closeCb = cb;
     },
-    close: () => {},
+    close: () => {
+      socketCloses += 1;
+    },
   };
   const deps = {
     discover: async () => ({ port: 1, token: 't' }),
@@ -74,7 +90,14 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     onSigint: () => () => {},
     ...overrides,
   };
-  return { deps, logs, requests, created: () => created, close: () => closeCb() };
+  return {
+    deps,
+    logs,
+    requests,
+    created: () => created,
+    close: () => closeCb(),
+    socketCloses: () => socketCloses,
+  };
 }
 
 describe('run', () => {
@@ -124,5 +147,32 @@ describe('run', () => {
     await new Promise((r) => setTimeout(r, 50));
     fire();
     expect(await p).toBe(0);
+  });
+
+  it('record sırasında hata olsa da soket kapatılır ve SIGINT aboneliği bırakılır', async () => {
+    const t = makeDeps({
+      onSigint: () => {
+        throw new Error('abonelik patladı');
+      },
+    });
+    const out = `${process.env['TMPDIR'] ?? '/tmp'}/lcu-cli-test-err-${Date.now()}`;
+    await expect(run(['record', '--out', out], t.deps)).rejects.toThrow('abonelik patladı');
+    expect(t.socketCloses()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('record normal bitişte soketi kapatır ve aboneliği bırakır', async () => {
+    let unsubscribed = 0;
+    const t = makeDeps({
+      onSigint: () => () => {
+        unsubscribed += 1;
+      },
+    });
+    const out = `${process.env['TMPDIR'] ?? '/tmp'}/lcu-cli-test-ok-${Date.now()}`;
+    const p = run(['record', '--out', out], t.deps);
+    await new Promise((r) => setTimeout(r, 50));
+    t.close();
+    expect(await p).toBe(0);
+    expect(unsubscribed).toBe(1);
+    expect(t.socketCloses()).toBeGreaterThanOrEqual(1);
   });
 });

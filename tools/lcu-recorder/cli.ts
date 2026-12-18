@@ -1,6 +1,5 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { discoverCredentials } from '../../src/main/core/lcu/credentials';
 import { createLcuHttp } from '../../src/main/core/lcu/http';
 import { connectLcuSocket } from '../../src/main/core/lcu/socket';
@@ -9,7 +8,7 @@ import { dumpApi, explore } from './dumpApi';
 import { probeHover, probeRunePage } from './probes';
 import { DEFAULT_EVENT_PREFIXES, DEFAULT_SNAPSHOT_PATHS, startRecording } from './recorder';
 import { createSanitizer } from './sanitize';
-import { createJsonlSink } from './sink';
+import { createJsonlSink, type RecordSink } from './sink';
 
 export type CliCommand =
   | { name: 'record'; out?: string }
@@ -46,10 +45,13 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i] as string;
     if (arg === '--yes') yes = true;
-    else if (arg === '--out' || arg === '--champion') {
-      const value = rest[++i];
-      if (value === undefined) return fail(`${arg} için değer gerekli.`);
-      if (arg === '--out') out = value;
+    else if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const flag = eq === -1 ? arg : arg.slice(0, eq);
+      if (flag !== '--out' && flag !== '--champion') return fail(`Bilinmeyen bayrak: ${flag}`);
+      const value = eq === -1 ? rest[++i] : arg.slice(eq + 1);
+      if (value === undefined || value === '') return fail(`${flag} için değer gerekli.`);
+      if (flag === '--out') out = value;
       else champion = value;
     } else positional.push(arg);
   }
@@ -170,40 +172,41 @@ export async function run(
       const dir = outDirFor(cmd.out);
       const socket = await deps.connectSocket(creds);
       const file = join(dir, 'recording.jsonl');
-      const sink = createJsonlSink(file);
-      const recording = startRecording({
-        http,
-        socket,
-        sink,
-        sanitize: createSanitizer(),
-        clock: () => Date.now(),
-        snapshotPaths: DEFAULT_SNAPSHOT_PATHS,
-        eventPrefixes: DEFAULT_EVENT_PREFIXES,
-      });
-      deps.log(`Kayıt başladı: ${file}\nDurdurmak için Ctrl+C.`);
-      const offSigint = deps.onSigint(() => {
-        deps.log('Durduruluyor...');
-        void recording.stop();
-      });
-      await recording.done;
-      offSigint();
-      await recording.stop();
-      await sink.close();
-      socket.close();
+      let sink: RecordSink | undefined;
+      let recording: ReturnType<typeof startRecording> | undefined;
+      let offSigint: (() => void) | undefined;
+      const describe = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+      try {
+        sink = createJsonlSink(file);
+        recording = startRecording({
+          http,
+          socket,
+          sink,
+          sanitize: createSanitizer(),
+          log: deps.log,
+          clock: () => Date.now(),
+          snapshotPaths: DEFAULT_SNAPSHOT_PATHS,
+          eventPrefixes: DEFAULT_EVENT_PREFIXES,
+        });
+        const active = recording;
+        deps.log(`Kayıt başladı: ${file}\nDurdurmak için Ctrl+C.`);
+        offSigint = deps.onSigint(() => {
+          deps.log('Durduruluyor...');
+          active.stop().catch((err: unknown) => deps.log(`Durdurma hatası: ${describe(err)}`));
+        });
+        await recording.done;
+      } finally {
+        offSigint?.();
+        try {
+          if (recording !== undefined) await recording.stop();
+          else if (sink !== undefined) await sink.close();
+        } catch (err) {
+          deps.log(`Kayıt kapatılırken hata: ${describe(err)}`);
+        }
+        socket.close();
+      }
       deps.log(`Kayıt bitti. Dosyaları paylaşmadan önce gözle kontrol edin: ${dir}`);
       return 0;
     }
   }
-}
-
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
-  run(process.argv.slice(2)).then(
-    (code) => {
-      process.exitCode = code;
-    },
-    (err: unknown) => {
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exitCode = 1;
-    },
-  );
 }

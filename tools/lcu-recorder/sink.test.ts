@@ -20,4 +20,13 @@ describe('createJsonlSink', () => {
     expect(JSON.parse(lines[0] as string)).toEqual(a);
     expect(JSON.parse(lines[1] as string)).toEqual(b);
   });
+
+  it('akış hatasından sonra close() hatayla reddeder (işlenmemiş reddetme olmadan, tekrar çağrıda da)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sink-'));
+    const sink = createJsonlSink(join(dir, 'yok-klasor', 'a.jsonl'));
+    sink.write({ t: 1, kind: 'event', uri: '/x' });
+    await new Promise((r) => setTimeout(r, 50));
+    await expect(sink.close()).rejects.toThrow(/ENOENT/);
+    await expect(sink.close()).rejects.toThrow(/ENOENT/);
+  });
 });
