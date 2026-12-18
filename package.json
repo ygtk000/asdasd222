@@ -11,7 +11,8 @@
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "recorder": "tsx tools/lcu-recorder/cli.ts"
   },
   "dependencies": {
     "ws": "^8.23.3"
