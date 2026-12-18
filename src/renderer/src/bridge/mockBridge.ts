@@ -21,7 +21,7 @@ export function baseSnapshot(): AppSnapshot {
       actions: { pick: true, ban: true, runes: true },
       manual: { pick: false, ban: false },
     },
-    settings: structuredClone(defaultSettings),
+    settings: { ...structuredClone(defaultSettings), onboardingDone: true },
     log: [],
     warnings: [],
     countdown: null,
@@ -272,6 +272,10 @@ export function createMockBridge(
       return Promise.resolve();
     },
     openExternal: (u) => (rec('openExternal', [u]), Promise.resolve()),
-    completeOnboarding: () => (rec('completeOnboarding', []), Promise.resolve()),
+    completeOnboarding: () => {
+      rec('completeOnboarding', []);
+      emit({ settings: { ...snapshot.settings, onboardingDone: true } });
+      return Promise.resolve();
+    },
   };
 }
