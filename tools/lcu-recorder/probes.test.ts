@@ -28,18 +28,29 @@ function fakeRunes(
     putStatus?: number;
     putThrows?: boolean;
     currentStatus?: number;
+    postId?: number;
+    pagesStatus?: number;
+    pagesBody?: unknown;
+    current?: unknown;
   } = {},
 ) {
   const reqs: Req[] = [];
+  const created: Array<{ id: number; name: string }> = [];
   const http: LcuHttp = {
     get: (path) => {
       reqs.push({ method: 'GET', path });
       if (path === '/lol-perks/v1/currentpage')
-        return Promise.resolve({ status: opts.currentStatus ?? 200, body: CURRENT });
+        return Promise.resolve({
+          status: opts.currentStatus ?? 200,
+          body: opts.current ?? CURRENT,
+        });
       if (path === '/lol-perks/v1/pages')
         return Promise.resolve({
-          status: 200,
-          body: [...USER_PAGES, ...(opts.leftovers ?? [])],
+          status: opts.pagesStatus ?? 200,
+          body:
+            'pagesBody' in opts
+              ? opts.pagesBody
+              : [...USER_PAGES, ...(opts.leftovers ?? []), ...created],
         });
       return Promise.resolve({ status: 404, body: null });
     },
@@ -47,8 +58,11 @@ function fakeRunes(
       reqs.push({ method, path, body });
       if (method === 'POST') {
         const status = opts.postStatus ?? 200;
+        const id = opts.postId ?? 99;
+        if (status < 300 && !USER_PAGES.some((u) => u.id === id))
+          created.push({ id, name: '[App] Probe' });
         const res: HttpResponse =
-          status < 300 ? { status, body: { id: 99, name: '[App] Probe' } } : { status, body: null };
+          status < 300 ? { status, body: { id, name: '[App] Probe' } } : { status, body: null };
         return Promise.resolve(res);
       }
       if (method === 'PUT') {
@@ -98,9 +112,41 @@ describe('probeRunePage', () => {
     const f = fakeRunes({ putStatus: 500 });
     await probeRunePage(f.http, { confirmed: true });
     for (const r of writes(f.reqs)) {
-      expect(r.path).not.toMatch(/\/(11|12)$/);
+      const ok =
+        (r.method === 'POST' && r.path === '/lol-perks/v1/pages') ||
+        ((r.method === 'PUT' || r.method === 'DELETE') && r.path === '/lol-perks/v1/pages/99');
+      expect(ok).toBe(true);
       expect(JSON.stringify(r.body ?? '')).not.toContain('Benim Sayfam');
     }
+  });
+
+  it.each([11, 12])(
+    'POST kullanıcı sayfası %i kimliğini dönerse PUT/DELETE atılmaz',
+    async (id) => {
+      const f = fakeRunes({ postId: id });
+      const report = await probeRunePage(f.http, { confirmed: true });
+      expect(writes(f.reqs).map((r) => r.method)).toEqual(['POST']);
+      expect(report.steps.some((s) => s.name === 'verify')).toBe(true);
+    },
+  );
+
+  it.each([
+    ['404', { pagesStatus: 404, pagesBody: null }],
+    ['dizi değil', { pagesBody: { x: 1 } }],
+  ])('sayfa listesi alınamazsa (%s) hiç yazma yapılmaz', async (_n, o) => {
+    const f = fakeRunes(o);
+    const report = await probeRunePage(f.http, { confirmed: true });
+    expect(writes(f.reqs)).toEqual([]);
+    expect(report.steps.some((s) => s.note)).toBe(true);
+  });
+
+  it('geçerli sayfa probe adlıysa ona dokunulmaz', async () => {
+    const f = fakeRunes({
+      current: { ...CURRENT, id: 70, name: '[App] Probe' },
+      leftovers: [{ id: 70, name: '[App] Probe' }],
+    });
+    await probeRunePage(f.http, { confirmed: true });
+    expect(f.reqs.some((r) => r.method !== 'GET' && r.path.endsWith('/70'))).toBe(false);
   });
 
   it('önceki çalışmadan kalan tam adlı sayfaları siler, diğerlerine dokunmaz', async () => {
@@ -192,6 +238,14 @@ describe('probeHover', () => {
     ]);
     expect(Object.keys(patches[0]!.body as object)).toEqual(['championId']);
     expect(report.steps.some((s) => s.name === 'hover')).toBe(true);
+  });
+
+  it('localPlayerCellId sayı değilse PATCH atılmaz', async () => {
+    const f = fakeSession({
+      actions: [[{ id: 5, isInProgress: true }]],
+    });
+    await probeHover(f.http, { confirmed: true, championId: 1 });
+    expect(f.reqs.filter((r) => r.method !== 'GET')).toEqual([]);
   });
 
   it('aksiyon yoksa PATCH atılmaz, no-action-in-progress notu', async () => {

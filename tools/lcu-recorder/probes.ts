@@ -64,19 +64,29 @@ export async function probeRunePage(
   const cur = current.body;
 
   const pagesRes = await attempt(() => http.get(PAGES));
-  const pages = Array.isArray(pagesRes.body) ? pagesRes.body.filter(isObj) : [];
   steps.push(step('list-pages', pagesRes));
-  const userIds = new Set<unknown>(
+  if (pagesRes.status !== 200 || !Array.isArray(pagesRes.body)) {
+    steps.push({
+      name: 'abort',
+      status: 0,
+      note: 'sayfa listesi alınamadı veya dizi değil; hiçbir yazma yapılmadı',
+    });
+    return report;
+  }
+  const pages = pagesRes.body.filter(isObj);
+  const preIds = new Set<unknown>(pages.map((p) => p.id));
+  const protectedIds = new Set<unknown>(
     pages.filter((p) => !PROBE_NAMES.has(String(p.name))).map((p) => p.id),
   );
-  userIds.add(cur.id);
+  if (typeof cur.id === 'number') protectedIds.add(cur.id);
 
   // Çökmüş önceki çalışmadan kalan, tam adı eşleşen sayfalar.
   for (const p of pages) {
     if (typeof p.name === 'string' && PROBE_NAMES.has(p.name) && typeof p.id === 'number') {
-      if (userIds.has(p.id)) continue;
+      if (protectedIds.has(p.id)) continue;
       const del = await attempt(() => http.request('DELETE', `${PAGES}/${p.id as number}`));
       steps.push(step('cleanup-leftover', del, `id ${p.id as number}`));
+      preIds.delete(p.id);
     }
   }
 
@@ -93,17 +103,24 @@ export async function probeRunePage(
     steps.push(step('create', created, 'created:false (sayfa oluşturulamadı veya id yok)'));
     return report;
   }
-  if (userIds.has(newId)) {
-    steps.push(
-      step(
-        'create',
-        created,
-        'created:false (dönen id kullanıcı sayfasıyla çakışıyor, durduruldu)',
-      ),
-    );
+  steps.push(step('create', created, `created:true id ${newId}`));
+
+  // Doğrulama: id önceden yoktu ve '[App] Probe' adlı sayfa gerçekten bu id'ye sahip.
+  const after = await attempt(() => http.get(PAGES));
+  const afterPages =
+    after.status === 200 && Array.isArray(after.body) ? after.body.filter(isObj) : [];
+  const verified =
+    !preIds.has(newId) &&
+    !protectedIds.has(newId) &&
+    afterPages.some((p) => p.id === newId && p.name === '[App] Probe');
+  if (!verified) {
+    steps.push({
+      name: 'verify',
+      status: after.status,
+      note: 'created id doğrulanamadı (önceden vardı veya listede yok); PUT/DELETE atılmadı',
+    });
     return report;
   }
-  steps.push(step('create', created, `created:true id ${newId}`));
 
   try {
     const updated = await attempt(() =>
@@ -134,6 +151,10 @@ export async function probeHover(
   }
   const cell = session.body.localPlayerCellId;
   const groups = Array.isArray(session.body.actions) ? session.body.actions : [];
+  if (typeof cell !== 'number') {
+    steps.push({ name: 'hover', status: 0, note: 'no-action-in-progress' });
+    return report;
+  }
   const action = groups
     .flatMap((g) => (Array.isArray(g) ? g : []))
     .filter(isObj)
